@@ -1,0 +1,330 @@
+"""Deterministic workflow execution engine."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from fiction.core.exceptions import WorkflowError
+from fiction.models.events import Event
+
+from .definitions import Step, WorkflowDefinition
+
+
+async def _publish(bus: Any, event: Event) -> None:
+    publisher = getattr(bus, "publish", None) or getattr(bus, "emit", None)
+    if publisher is None:
+        return
+    result = publisher(event)
+    if inspect.isawaitable(result):
+        await result
+
+
+@dataclass
+class WorkflowResult:
+    ok: bool
+    final_state: str
+    steps_run: int
+    error: str = ""
+
+
+_FAILURE_STATES = frozenset({"FAILURE", "FAILED", "CANCELLED", "TIMEOUT"})
+
+
+class WorkflowEngine:
+    """Run :class:`WorkflowDefinition` objects step by step.
+
+    The engine is intentionally in-memory: it holds no durable state and makes
+    no assumptions about handlers beyond ``await handler(step, context)``
+    returning a truthy value on success.
+    """
+
+    def __init__(
+        self,
+        bus: Any,
+        handlers: dict[str, Callable[[Step, dict], Awaitable[bool]]] | None = None,
+        clock: Callable[[], float] | None = None,
+        max_transitions: int = 1000,
+    ) -> None:
+        self.bus = bus
+        self.handlers = dict(handlers or {})
+        self.clock = clock or time.monotonic
+        self.max_transitions = max(1, int(max_transitions))
+
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._cancel: set[str] = set()
+        self._paused: set[str] = set()
+        self._resume_events: dict[str, asyncio.Event] = {}
+
+    # ------------------------------------------------------------------ control
+    def pause(self, workflow_id: str) -> None:
+        """Pause a running workflow before its next step."""
+
+        self._paused.add(workflow_id)
+        event = self._resume_events.get(workflow_id)
+        if event is not None:
+            event.clear()
+
+    def resume(self, workflow_id: str) -> None:
+        """Resume a paused workflow."""
+
+        self._paused.discard(workflow_id)
+        event = self._resume_events.get(workflow_id)
+        if event is not None:
+            event.set()
+
+    def cancel(self, workflow_id: str) -> None:
+        """Request cancellation; it takes effect before the next step."""
+
+        self._cancel.add(workflow_id)
+        self._paused.discard(workflow_id)
+        event = self._resume_events.get(workflow_id)
+        if event is not None:
+            event.set()
+
+    def is_running(self, workflow_id: str) -> bool:
+        lock = self._locks.get(workflow_id)
+        return bool(lock and lock.locked())
+
+    # ---------------------------------------------------------------------- run
+    async def run(
+        self,
+        defn: WorkflowDefinition,
+        context: dict[str, Any] | None = None,
+    ) -> WorkflowResult:
+        """Execute ``defn`` exactly once at a time per workflow id."""
+
+        if not defn.id:
+            raise WorkflowError("workflow definition requires a non-empty id")
+
+        lock = self._locks.setdefault(defn.id, asyncio.Lock())
+        if lock.locked():
+            raise WorkflowError(f"workflow {defn.id!r} is already running")
+
+        async with lock:
+            resume_event = asyncio.Event()
+            if defn.id not in self._paused:
+                resume_event.set()
+            self._resume_events[defn.id] = resume_event
+
+            try:
+                await self._emit(
+                    "workflow.started",
+                    {
+                        "workflow_id": defn.id,
+                        "name": defn.name,
+                        "initial": defn.initial,
+                        "at": self.clock(),
+                    },
+                )
+
+                try:
+                    result = await self._execute(defn, dict(context or {}))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - engine boundary
+                    result = WorkflowResult(
+                        False, "FAILED", 0, f"{type(exc).__name__}: {exc}"
+                    )
+
+                name = "workflow.completed" if result.ok else "workflow.failed"
+                await self._emit(
+                    name,
+                    {
+                        "workflow_id": defn.id,
+                        "final_state": result.final_state,
+                        "steps_run": result.steps_run,
+                        "error": result.error,
+                        "at": self.clock(),
+                    },
+                )
+                return result
+            finally:
+                self._resume_events.pop(defn.id, None)
+                self._cancel.discard(defn.id)
+                self._paused.discard(defn.id)
+
+    # ----------------------------------------------------------------- execution
+    async def _execute(
+        self,
+        defn: WorkflowDefinition,
+        context: dict[str, Any],
+    ) -> WorkflowResult:
+        step_map = {step.name: step for step in defn.steps}
+        transitions = defn.transitions
+        current = defn.initial
+        steps_run = 0
+        last_error = ""
+
+        for _ in range(self.max_transitions):
+            if defn.id in self._cancel:
+                return WorkflowResult(False, "CANCELLED", steps_run, "workflow cancelled")
+
+            event = self._resume_events.get(defn.id)
+            if event is not None:
+                await event.wait()
+            if defn.id in self._cancel:
+                return WorkflowResult(False, "CANCELLED", steps_run, "workflow cancelled")
+
+            step = step_map.get(current)
+            if step is None:
+                if current in _FAILURE_STATES:
+                    return WorkflowResult(
+                        False,
+                        current,
+                        steps_run,
+                        last_error or f"workflow ended in {current}",
+                    )
+
+                following = transitions.get(current)
+                if following is None:
+                    return WorkflowResult(True, current, steps_run)
+                if following == defn.initial:
+                    # A successful branch returned to the monitoring entry
+                    # point: the workflow is done, not looping forever.
+                    return WorkflowResult(True, following, steps_run)
+                if steps_run == 0 or current == defn.initial:
+                    current = following
+                    continue
+                return WorkflowResult(True, current, steps_run)
+
+            await self._emit(
+                "workflow.step",
+                {
+                    "workflow_id": defn.id,
+                    "step": step.name,
+                    "action": step.action,
+                    "index": steps_run + 1,
+                    "at": self.clock(),
+                },
+            )
+
+            outcome = self._take_outcome(context)
+            ok, error = await self._attempt_step(step, context, defn.id)
+            steps_run += 1
+
+            if not ok:
+                last_error = error
+                following = self._next_state(
+                    transitions, current, "FAILURE", success=False, context=context
+                )
+                if following is None or following in _FAILURE_STATES:
+                    return WorkflowResult(
+                        False,
+                        following or "FAILED",
+                        steps_run,
+                        error,
+                    )
+                current = following
+                continue
+
+            following = self._next_state(
+                transitions, current, outcome or "SUCCESS", success=True, context=context
+            )
+            if following is None:
+                return WorkflowResult(True, "SUCCESS", steps_run)
+            current = following
+
+        return WorkflowResult(
+            False,
+            "FAILED",
+            steps_run,
+            f"workflow exceeded maximum transitions ({self.max_transitions})",
+        )
+
+    async def _attempt_step(
+        self,
+        step: Step,
+        context: dict[str, Any],
+        workflow_id: str,
+    ) -> tuple[bool, str]:
+        handler = self.handlers.get(step.action)
+        if handler is None:
+            return False, f"unknown action: {step.action!r}"
+
+        last_error = ""
+        attempts = max(0, step.retries) + 1
+        for _ in range(attempts):
+            if workflow_id in self._cancel:
+                return False, "workflow cancelled"
+            try:
+                ok = await asyncio.wait_for(
+                    self._invoke(handler, step, context), timeout=step.timeout
+                )
+            except TimeoutError:
+                last_error = f"step {step.name!r} timed out after {step.timeout}s"
+                continue
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - handlers are untrusted
+                last_error = f"step {step.name!r} failed: {type(exc).__name__}: {exc}"
+                continue
+            if ok:
+                return True, ""
+            last_error = f"step {step.name!r} returned unsuccessful"
+
+        return False, last_error
+
+    async def _invoke(
+        self,
+        handler: Callable[[Step, dict], Awaitable[bool]],
+        step: Step,
+        context: dict[str, Any],
+    ) -> bool:
+        outcome: Any = handler(step, context)
+        if inspect.isawaitable(outcome):
+            outcome = await outcome
+        return bool(outcome)
+
+    def _next_state(
+        self,
+        transitions: dict[str, str],
+        current: str,
+        outcome: str,
+        *,
+        success: bool,
+        context: dict[str, Any],
+    ) -> str | None:
+        normalized = str(outcome).strip().upper()
+        for key in (
+            f"{current}:{normalized}",
+            f"{current}.{normalized}",
+            f"{current}->{normalized}",
+        ):
+            if key in transitions:
+                return transitions[key]
+
+        if not success:
+            error_outcome = context.pop("error_outcome", None)
+            if error_outcome:
+                error_key = str(error_outcome).strip().upper()
+                for key in (f"{current}:{error_key}", f"{current}.{error_key}"):
+                    if key in transitions:
+                        return transitions[key]
+            for failure_key in (f"{current}:FAILED", f"{current}:FAILURE"):
+                if failure_key in transitions:
+                    return transitions[failure_key]
+            return transitions.get("FAILURE") or transitions.get("FAILED")
+
+        if current in transitions:
+            return transitions[current]
+        return None
+
+    @staticmethod
+    def _take_outcome(context: dict[str, Any]) -> str | None:
+        for key in ("outcome", "result", "state"):
+            if key in context:
+                value = context.pop(key)
+                if value is not None:
+                    return str(value)
+        return None
+
+    async def _emit(self, name: str, payload: dict[str, Any]) -> None:
+        await _publish(self.bus, Event(name, payload))
+
+
+__all__ = ["WorkflowEngine", "WorkflowResult"]

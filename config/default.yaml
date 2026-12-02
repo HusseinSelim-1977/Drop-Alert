@@ -1,0 +1,43 @@
+# Fiction default configuration.
+# Every value can be overridden with FICTION_<SECTION>_<KEY> environment
+# variables, e.g. FICTION_MONITORING_POLL_INTERVAL=10.
+runtime:
+  name: fiction
+  log_level: INFO
+  shutdown_timeout: 5.0
+  event_queue_size: 1024
+
+logging:
+  level: INFO
+  file: ""
+  max_bytes: 1048576
+  backups: 3
+
+monitoring:
+  poll_interval: 5.0
+  max_backoff: 60.0
+  dedup_window: 0.5
+  adaptive: true
+
+storage:
+  path: "~/.local/share/fiction/fiction.db"
+  enabled: true
+  event_retention: 1000
+
+security:
+  permission_mode: deny
+  audit_enabled: true
+  redact_logs: true
+  ssh_host_key_policy: strict
+
+workflows:
+  max_concurrent: 4
+  default_timeout: 30.0
+  max_retries: 3
+  recovery_backoff: 1.0
+
+communication:
+  enabled: false
+  notification_dedup_window: 30.0
+  retry_attempts: 3
+  retry_backoff: 1.0
