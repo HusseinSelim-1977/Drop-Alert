@@ -1,0 +1,47 @@
+{
+  "profile_id": "example-token-app",
+  "version": "1",
+  "package": "com.example.tokens",
+  "transfer_entry": [
+    {"text": "Send"},
+    {"text_contains": "Send tokens"},
+    {"resource_id_suffix": ":id/send"}
+  ],
+  "user_field": [
+    {"resource_id_suffix": ":id/recipient"},
+    {"text_contains": "UserID"}
+  ],
+  "amount_field": [
+    {"resource_id_suffix": ":id/amount"},
+    {"text_contains": "Amount"}
+  ],
+  "review_button": [
+    {"text": "Review"},
+    {"resource_id_suffix": ":id/review"}
+  ],
+  "confirm_button": [
+    {"text": "Confirm"},
+    {"text": "Send now"},
+    {"resource_id_suffix": ":id/confirm"}
+  ],
+  "success_texts": ["Delivered", "Transfer successful", "Sent successfully"],
+  "failure_patterns": [
+    {"keywords": ["User not found", "Invalid UserID"], "code": 1004, "detail": "buyer not found"},
+    {"keywords": ["Insufficient balance", "Not enough tokens"], "code": 1005, "detail": "balance too low"},
+    {"keywords": ["Session expired", "Please log in"], "code": 1002, "detail": "session expired"},
+    {"keywords": ["Failed", "Rejected"], "code": 1029, "detail": "application rejected transfer"}
+  ],
+  "challenge_keywords": ["verification code", "one-time password", "otp", "captcha"],
+  "otp_field": [{"resource_id_suffix": ":id/otp"}, {"text_contains": "verification code"}],
+  "captcha_field": [{"resource_id_suffix": ":id/captcha"}, {"text_contains": "captcha"}],
+  "challenge_submit": [{"text": "Submit"}, {"text": "Verify"}, {"resource_id_suffix": ":id/submit"}],
+  "result_timeout_seconds": 15,
+  "login": {
+    "username": [{"resource_id_suffix": ":id/username"}, {"text_contains": "Username"}],
+    "password": [{"resource_id_suffix": ":id/password"}, {"text_contains": "Password"}],
+    "submit": [{"text": "Log in"}, {"resource_id_suffix": ":id/login"}],
+    "success_texts": ["Home", "Balance"],
+    "invalid_texts": ["wrong password", "invalid credentials"],
+    "otp_field": [{"resource_id_suffix": ":id/otp"}]
+  }
+}

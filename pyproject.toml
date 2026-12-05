@@ -7,11 +7,11 @@ name = "fiction"
 version = "0.1.0"
 description = "Fiction - lightweight, event-driven, plugin-based automation platform"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.9"
 license = { file = "LICENSE" }
 authors = [{ name = "Fiction contributors" }]
-keywords = ["automation", "event-driven", "linux", "wayland", "sessions"]
-dependencies = []
+keywords = ["automation", "event-driven", "linux", "android", "redroid"]
+dependencies = ["cryptography>=3.4"]
 
 [project.optional-dependencies]
 # Every group is optional. The core installs and runs with zero third-party deps.
@@ -28,18 +28,23 @@ dev = ["pytest>=7", "ruff>=0.1", "mypy>=1.8"]
 
 [project.scripts]
 fiction = "fiction.cli:main"
+drop-alert = "drop_alert.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+drop_alert = ["automation/profiles/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+pythonpath = ["src"]
 filterwarnings = ["error::RuntimeWarning"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py39"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

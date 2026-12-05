@@ -2,6 +2,45 @@
 
 **A lightweight, event-driven, plugin-based automation platform.**
 
+## Drop-Alert
+
+This repository also contains **Drop-Alert**, an event-driven SDK and 24/7
+control service that delivers tokens from seller accounts running in headless
+Redroid containers. It is controlled by Telegram long polling and deployed over
+SSH. Drop-Alert runs on Python 3.9 or newer.
+
+```bash
+python -m pip install -e .
+drop-alert doctor                 # refuses VGA/GPU/display hosts
+drop-alert run                    # event-driven control service
+drop-alert deploy HOST --user root --key ~/.ssh/id_ed25519
+drop-alert status HOST
+```
+
+Hard rules enforced in code and preflight:
+
+- **No VGA, GPU, display adapter, X server, or desktop.** Redroid uses CPU
+  SwiftShader only. Any display device is a hard refusal.
+- Redroid is the only Android runtime; no Android Emulator, QEMU, or VM.
+- Debian 11/12 and Ubuntu 22.04 era packages, 4 KB pages, Binder/Binderfs,
+  ashmem/memfd, DMA-BUF/ION, IPv6, Docker/Podman, 2 vCPU / 4 GB / 25 GB minimum.
+- Outbound only: Telegram long polling and order polling. No inbound ports.
+- SQLite only; no database server, web frontend, or tunnel.
+- One isolated Redroid per application, 1.5 vCPU / 1.5 GB, stopped when idle.
+- Deterministic versioned UI Automator scripts; UI drift pauses the app.
+- 30-second delivery bound; UNKNOWN or timeout becomes NEEDS_REVIEW and is
+  never retried automatically.
+- Encrypted credentials and order keys; no secrets in command lines, logs, or
+  Telegram messages.
+- Owner/Admin/Viewer allowlist, audit log, rate limits, OTP/captcha human flow.
+
+See [Deployment](docs/DEPLOYMENT_2022.md), [Test plan](docs/TEST_PLAN.md), and
+[Architecture](docs/DROP_ALERT_ARCHITECTURE.md).
+
+---
+
+**A lightweight, event-driven, plugin-based automation platform.**
+
 Fiction monitors applications and sessions, detects when something needs
 attention, and runs predefined deterministic workflows to recover or continue
 work — without asking you to click through the same screens every day.
@@ -41,7 +80,9 @@ python -m pip install -e .
 python -m pip install -e ".[dev]"
 ```
 
-Requires Python 3.11+. The core has **zero third-party runtime dependencies**.
+Fiction requires Python 3.11+; Drop-Alert requires Python 3.9+. The core has
+**zero third-party runtime dependencies** apart from the optional
+``cryptography`` package used for encrypted secrets.
 
 ## Use
 

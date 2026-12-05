@@ -1,0 +1,27 @@
+{
+  "data_dir": "/var/lib/drop-alert",
+  "log_dir": "/var/log/drop-alert",
+  "owner_telegram_id": 0,
+  "telegram_channel_id": "",
+  "deliver_timeout_seconds": 30,
+  "challenge_timeout_seconds": 900,
+  "health_interval_seconds": 60,
+  "alert_mode": "all",
+  "redroid_runtime": "docker",
+  "redroid_image": "redroid/redroid:11.0.0-latest",
+  "max_concurrent_containers": 1,
+  "applications": [
+    {
+      "app_id": "example",
+      "name": "Example Token App",
+      "package": "com.example.tokens",
+      "automation": "example",
+      "poll_url": "https://orders.example.com/drop-alert/orders",
+      "idle_seconds": 300,
+      "cpu_limit": 1.5,
+      "memory_mb": 1536,
+      "enabled": false,
+      "version": "1"
+    }
+  ]
+}
