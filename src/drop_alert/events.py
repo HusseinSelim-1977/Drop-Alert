@@ -58,6 +58,17 @@ class EventBus:
         await self._queue.put(event)
         return 1
 
+    def publish_nowait(self, event: Event) -> bool:
+        """Best-effort enqueue from synchronous code; drops on a full queue."""
+        if self._duplicate(event):
+            return False
+        try:
+            self._queue.put_nowait(event)
+        except asyncio.QueueFull:
+            LOG.warning("event queue full; dropping %s", event.name)
+            return False
+        return True
+
     async def dispatch(self, event: Event) -> int:
         delivered = 0
         for handler in list(self._handlers.get(event.name, [])) + list(self._handlers.get("*", [])):

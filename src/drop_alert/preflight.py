@@ -9,6 +9,7 @@ emulated display adapter; such plans are simply not compatible with Drop-Alert.
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from typing import Callable
@@ -71,7 +72,7 @@ class PreflightReport:
         if not self.ok:
             failure = self.first_failure()
             assert failure is not None
-            raise PreflightError(failure.message if failure else "Bundle checksum failed.")
+            raise PreflightError(failure)
         return self
 
 
@@ -79,6 +80,33 @@ class PreflightError(RuntimeError):
     def __init__(self, failure: CheckResult) -> None:
         self.failure = failure
         super().__init__(failure.sentence)
+
+
+# Any of these in a generated container command means a display/GPU device or a
+# host graphics environment would be reachable, which is a hard refusal (D7).
+DISPLAY_COMMAND_FLAGS = (
+    "--gpus",
+    "--gpu",
+    "--privileged",
+    "--device=/dev/dri",
+    "/dev/dri",
+    "/dev/fb",
+    "/dev/nvidia",
+    "nvidia.com/gpu",
+    "DISPLAY=",
+    "WAYLAND_DISPLAY=",
+    "vgem",
+    "virtio-gpu",
+)
+
+
+def command_has_display_flag(argv) -> str:
+    """Return the offending token if ``argv`` requests a display/GPU device, else ``""``."""
+    joined = " ".join(str(part) for part in argv).lower()
+    for flag in DISPLAY_COMMAND_FLAGS:
+        if flag.lower() in joined:
+            return flag
+    return ""
 
 
 class PreflightChecker:
@@ -301,6 +329,26 @@ class PreflightChecker:
             "df -Pk /var/lib 2>/dev/null | tail -1",
             enough,
         )
+
+    def check_container_command(self, argv) -> CheckResult:
+        """Refuse a generated run command that asks for a GPU/display device."""
+        flag = command_has_display_flag(argv)
+        return CheckResult(
+            "no GPU/display flag in container command",
+            not flag,
+            ErrorCode.VGA_GPU_DETECTED,
+            "container command requested a display device: " + flag,
+        )
+
+    def check_app_disk(self, app_data_dir: str, min_free_bytes: int = 2_000_000_000) -> CheckResult:
+        """Refuse to start an app container when its bind mount is nearly full (D5)."""
+
+        def enough(out: str) -> bool:
+            match = re.search(r"(\d+)\s+(\d+)\s+(\d+)\s+\d+%", out)
+            return bool(match) and int(match.group(3)) * 1024 >= min_free_bytes
+
+        command = f"df -Pk {shlex.quote(app_data_dir)} 2>/dev/null | tail -1"
+        return self._check("app data disk has free space", ErrorCode.DISK_FULL, command, enough)
 
     def check_no_desktop(self) -> CheckResult:
         command = (

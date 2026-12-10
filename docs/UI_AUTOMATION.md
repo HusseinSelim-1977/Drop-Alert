@@ -90,3 +90,51 @@ challenge in Telegram and sends the answer as the next message; the bot deletes
 that message immediately, passes the value once, and clears the pending state.
 Telegram is not end-to-end encrypted, and the bot warns about that before the
 first secret entry.
+
+## Extended UI profile schema
+
+The extended profile (one that contains `send_flow`) is validated strictly before
+use. A profile that fails any rule is refused; the checks are never relaxed.
+See `config/example_ui_profile.json` for a documented, obviously-fake example.
+
+| Field | Meaning |
+| --- | --- |
+| `package` | exact Android package (required) |
+| `tos_acknowledged` | must be `true`; automating a seller account may breach the app's terms |
+| `version_name` / `min_version` | pinned tested version (D8); differs at runtime → check-only |
+| `apk_sha256`, `signing_sha256` | pinned APK / certificate digests for the install chain |
+| `permissions[]` | only these are granted with `pm grant` |
+| `known_dialogs[]` | selectors of dialogs the engine may dismiss; any other unknown screen aborts |
+| `screens{name}` | `required[]`, `forbidden[]`, `sensitive`, `challenge` (``/`otp`/`captcha`/`device_verification`) |
+| `login_flow[]` | steps; secret steps use `{{username}}`/`{{password}}` placeholders only |
+| `logged_in_check` | selector proving the persisted `/data` session is still valid |
+| `balance_selector` + `balance_parser` | readable balance and integer regex (or `history_check`) |
+| `history_check` | newest transaction row selector matching recipient and amount |
+| `recipient_id_regex` | must compile; order recipient is validated against it |
+| `min_amount`, `max_amount` | positive integers, `min <= max` |
+| `send_flow[]` | steps; exactly one step carries `"point_of_no_return": true` |
+
+Validation rejects: coordinate-only steps (raw `x`/`y` with no selector),
+literal credentials, `send_flow` with zero or more than one point-of-no-return
+step, profiles with neither a balance nor a history check, a missing
+`tos_acknowledged`, an invalid `recipient_id_regex`/`balance_parser`, and
+`min_amount > max_amount`.
+
+## Operator notes
+
+**O1.** The engine is generic but every app needs its own profile. Resource IDs
+and button text differ per app and change with updates. Capture real screens with
+`adb shell uiautomator dump` and write the profile from them. Pin the tested
+version and re-verify after any update.
+
+**O2.** Provide the APK yourself in `apk_dir` with its SHA-256 recorded in the
+profile. Treat the Play Store path as a convenience that may not work in your
+environment.
+
+**O3.** Expect to answer an OTP or device-verification prompt through Telegram the
+first time an account logs in from the VPS, and occasionally after.
+
+**O4.** If an app has no readable balance or history screen it is unsupported. Do
+not ask anyone to relax the verification checks.
+
+**O5.** Check each app's terms of service before automating a seller account.

@@ -48,7 +48,9 @@ target-version = "py39"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
-ignore = ["E501"]
+# UP045 wants PEP 604 ``X | Y`` unions; this project targets Python 3.9 and
+# deliberately uses typing.Optional/List/Dict instead, so keep that disabled.
+ignore = ["E501", "UP045"]
 
 [tool.mypy]
 python_version = "3.11"

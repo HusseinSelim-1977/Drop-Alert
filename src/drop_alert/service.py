@@ -19,6 +19,7 @@ from .automation.base import ADB, AutomationRegistry
 from .config import Settings
 from .control import ControlPlane
 from .delivery import DeliveryEngine
+from .events import EventBus
 from .login import LoginService
 from .models import AppSpec, DeliveryStatus
 from .monitor import ResourceMonitor
@@ -41,6 +42,7 @@ class DropAlertService:
         self.store: Store | None = None
         self.control: ControlPlane | None = None
         self.engine: DeliveryEngine | None = None
+        self.bus: EventBus | None = None
         self.bot = None
         self.client = None
         # Created inside the running loop by ``start`` so Python 3.9 does not
@@ -117,6 +119,8 @@ class DropAlertService:
             timeout_seconds=self.settings.deliver_timeout_seconds,
             challenge_timeout_seconds=self.settings.challenge_timeout_seconds,
         )
+        self.bus = EventBus()
+        self.engine.events = self.bus
         self.control.delivery = self.engine
         self._delivery_queues = {
             app.app_id: asyncio.Queue(maxsize=100)
@@ -140,6 +144,8 @@ class DropAlertService:
                 "recovery",
             )
         self.store.audit("system", "service_start", "ok", "")
+        if self.bus is not None:
+            await self.bus.start()
         for app_id in self._delivery_queues:
             task = asyncio.create_task(self._delivery_worker(app_id), name=f"delivery-{app_id}")
             self._workers.add(task)
@@ -186,6 +192,8 @@ class DropAlertService:
             self.stop_event.set()
         for task in list(self._workers | self._tasks):
             task.cancel()
+        if self.bus is not None:
+            await self.bus.stop()
         if self.store is not None:
             self.store.audit("system", "service_stop", "ok", "")
         if self.store is not None:

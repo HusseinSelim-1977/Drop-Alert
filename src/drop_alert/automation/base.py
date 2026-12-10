@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
@@ -61,6 +62,13 @@ class ChallengeRequired(AutomationError):
         super().__init__(request.code, request.prompt)
 
 
+class ScreenTimeout(AutomationError):
+    """A required screen did not appear before its deadline."""
+
+    def __init__(self, detail: str = "") -> None:
+        super().__init__(ErrorCode.APPLICATION_UI_CHANGED, detail)
+
+
 class ADB:
     def __init__(
         self,
@@ -100,15 +108,66 @@ class ADB:
     def tap(self, x: int, y: int) -> None:
         self.shell("input", "tap", str(x), str(y))
 
-    def text(self, value: str) -> None:
+    @staticmethod
+    def _encode_input(value: str) -> str:
         # ADB input text cannot contain spaces; %s is its documented encoding.
-        encoded = value.replace(" ", "%s").replace("&", r"\&")
-        self.shell("input", "text", encoded)
+        return value.replace(" ", "%s").replace("&", r"\&")
+
+    def text(self, value: str) -> None:
+        self.shell("input", "text", self._encode_input(value))
+
+    def type_secret(self, value: str, timeout: int = 30) -> None:
+        """Type a secret through a persistent ``adb shell`` stdin pipe.
+
+        The secret is written to the child's stdin, so it never appears in the
+        host ``argv`` (which is only ``adb -s <serial> shell``).
+        """
+        command = "input text " + self._encode_input(value) + "\n"
+        try:
+            proc = subprocess.Popen(
+                ["adb", "-s", self.serial, "shell"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except OSError as exc:
+            raise AutomationError(ErrorCode.REDROID_START_FAILED, str(exc)) from exc
+        try:
+            proc.communicate(command, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise AutomationError(
+                ErrorCode.REDROID_START_FAILED, "secret typing timed out"
+            ) from None
+
+    def press_back(self) -> None:
+        self.shell("input", "keyevent", "KEYCODE_BACK")
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
+        self.shell("input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms))
 
     def clear_focused(self) -> None:
         self.shell("input", "keyevent", "KEYCODE_MOVE_END")
         for _ in range(4):
             self.shell("input", "keyevent", "KEYCODE_DEL")
+
+    def install(self, apk_path: str, timeout: int = 180) -> None:
+        """Install a single APK.  Never used for cached secrets; path only."""
+        argv = ["adb", "-s", self.serial, "install", "-r", str(apk_path)]
+        code, out, err = self._runner(argv, timeout)
+        if code != 0 or "Success" not in out:
+            raise AutomationError(ErrorCode.REDROID_START_FAILED, err or out or "adb install failed")
+
+    def install_multiple(self, apk_path: str, timeout: int = 180) -> None:
+        """Install a split APK bundle (.apks/.xapk) with ``install-multiple``."""
+        argv = ["adb", "-s", self.serial, "install-multiple", "-r", str(apk_path)]
+        code, out, err = self._runner(argv, timeout)
+        if code != 0 or "Success" not in out:
+            raise AutomationError(
+                ErrorCode.REDROID_START_FAILED, err or out or "adb install-multiple failed"
+            )
 
 
 @dataclass(frozen=True)
@@ -120,6 +179,8 @@ class Node:
     package: str = ""
     clickable: bool = False
     enabled: bool = True
+    focused: bool = False
+    password: bool = False
     bounds: tuple[int, int, int, int] = (0, 0, 0, 0)
 
     @classmethod
@@ -137,6 +198,8 @@ class Node:
             package=attrs.get("package", ""),
             clickable=attrs.get("clickable", "false") == "true",
             enabled=attrs.get("enabled", "true") == "true",
+            focused=attrs.get("focused", "false") == "true",
+            password=attrs.get("password", "false") == "true",
             bounds=bounds,
         )
 
@@ -198,6 +261,14 @@ class UIDump:
                 continue
             if "clickable" in selector and bool(selector["clickable"]) != node.clickable:
                 continue
+            if "focused" in selector and bool(selector["focused"]) != node.focused:
+                continue
+            if "password" in selector and bool(selector["password"]) != node.password:
+                continue
+            if "text_regex" in selector and not re.search(
+                str(selector["text_regex"]), node.text, re.IGNORECASE
+            ):
+                continue
             return node
         return None
 
@@ -211,6 +282,15 @@ class UIDump:
     def has_any_text(self, needles: Sequence[str]) -> bool:
         haystack = self.text().casefold()
         return any(needle.casefold() in haystack for needle in needles)
+
+
+@dataclass(frozen=True)
+class ScreenSpec:
+    name: str
+    required: list[dict[str, Any]] = field(default_factory=list)
+    forbidden: list[dict[str, Any]] = field(default_factory=list)
+    sensitive: bool = False
+    challenge: str = ""
 
 
 @dataclass
@@ -231,52 +311,116 @@ class AutomationProfile:
     challenge_submit: list[dict[str, Any]]
     result_timeout_seconds: float = 15.0
     login: dict[str, Any] = field(default_factory=dict)
+    # Phase A: install / version pinning.  All optional so existing profiles
+    # keep loading unchanged; only apps that need install pinning set them.
+    min_version: str = ""
+    version_name: str = ""
+    apk_sha256: str = ""
+    signing_sha256: str = ""
+    apk_dir: str = ""
+    permissions: list[str] = field(default_factory=list)
+    store_install_button: list[dict[str, Any]] = field(default_factory=list)
+    tos_acknowledged: bool = False
+    keep_warm: bool = False
+    # Phase B: screen fingerprinting and known-dialog dismissal.
+    screens: dict[str, ScreenSpec] = field(default_factory=dict)
+    known_dialogs: list[dict[str, Any]] = field(default_factory=list)
+    # Phase C: the untouched profile document, for flows used in Phases D/E.
+    raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> AutomationProfile:
-        required = (
-            "profile_id",
-            "version",
-            "package",
-            "transfer_entry",
-            "user_field",
-            "amount_field",
-            "review_button",
-            "confirm_button",
-            "success_texts",
-            "failure_patterns",
-            "challenge_keywords",
-            "otp_field",
-            "captcha_field",
-            "challenge_submit",
-        )
-        missing = [key for key in required if key not in data]
-        if missing:
-            raise ValueError("automation profile missing: " + ", ".join(missing))
+        new_style = "send_flow" in data
+        if new_style:
+            from .schema import validate_profile
+
+            validate_profile(data)
+        else:
+            required = (
+                "profile_id",
+                "version",
+                "package",
+                "transfer_entry",
+                "user_field",
+                "amount_field",
+                "review_button",
+                "confirm_button",
+                "success_texts",
+                "failure_patterns",
+                "challenge_keywords",
+                "otp_field",
+                "captcha_field",
+                "challenge_submit",
+            )
+            missing = [key for key in required if key not in data]
+            if missing:
+                raise ValueError("automation profile missing: " + ", ".join(missing))
+        screens: dict[str, ScreenSpec] = {}
+        raw_screens = data.get("screens", {}) or {}
+        if not isinstance(raw_screens, Mapping):
+            raise ValueError("screens must be an object")
+        for screen_name, spec in raw_screens.items():
+            if not isinstance(spec, Mapping):
+                raise ValueError(f"screen {screen_name} must be an object")
+            screens[str(screen_name)] = ScreenSpec(
+                name=str(screen_name),
+                required=list(spec.get("required", [])),
+                forbidden=list(spec.get("forbidden", [])),
+                sensitive=bool(spec.get("sensitive", False)),
+                challenge=str(spec.get("challenge", "")),
+            )
         return cls(
-            profile_id=str(data["profile_id"]),
-            version=str(data["version"]),
-            package=str(data["package"]),
-            transfer_entry=list(data["transfer_entry"]),
-            user_field=list(data["user_field"]),
-            amount_field=list(data["amount_field"]),
-            review_button=list(data["review_button"]),
-            confirm_button=list(data["confirm_button"]),
-            success_texts=[str(v) for v in data["success_texts"]],
-            failure_patterns=list(data["failure_patterns"]),
-            challenge_keywords=[str(v) for v in data["challenge_keywords"]],
-            otp_field=list(data["otp_field"]),
-            captcha_field=list(data["captcha_field"]),
-            challenge_submit=list(data["challenge_submit"]),
+            profile_id=str(data.get("profile_id", data.get("app_id", ""))),
+            version=str(data.get("version", "1")),
+            package=str(data.get("package", "")),
+            transfer_entry=list(data.get("transfer_entry", [])),
+            user_field=list(data.get("user_field", [])),
+            amount_field=list(data.get("amount_field", [])),
+            review_button=list(data.get("review_button", [])),
+            confirm_button=list(data.get("confirm_button", [])),
+            success_texts=[str(v) for v in data.get("success_texts", [])],
+            failure_patterns=list(data.get("failure_patterns", [])),
+            challenge_keywords=[str(v) for v in data.get("challenge_keywords", [])],
+            otp_field=list(data.get("otp_field", [])),
+            captcha_field=list(data.get("captcha_field", [])),
+            challenge_submit=list(data.get("challenge_submit", [])),
             result_timeout_seconds=float(data.get("result_timeout_seconds", 15.0)),
             login=dict(data.get("login", {})),
+            min_version=str(data.get("min_version", "")),
+            version_name=str(data.get("version_name", "")),
+            apk_sha256=str(data.get("apk_sha256", "")),
+            signing_sha256=str(data.get("signing_sha256", "")),
+            apk_dir=str(data.get("apk_dir", "")),
+            permissions=[str(value) for value in data.get("permissions", [])],
+            store_install_button=list(data.get("store_install_button", [])),
+            tos_acknowledged=bool(data.get("tos_acknowledged", False)),
+            keep_warm=bool(data.get("keep_warm", False)),
+            screens=screens,
+            known_dialogs=list(data.get("known_dialogs", [])),
+            raw=dict(data),
         )
+
+
+_APP_LOCKS: dict[str, threading.Lock] = {}
+_APP_LOCKS_GUARD = threading.Lock()
+
+
+def lock_for_app(app_id: str) -> threading.Lock:
+    """One serialized automation per container/app (no concurrent UI drivers)."""
+    with _APP_LOCKS_GUARD:
+        lock = _APP_LOCKS.get(app_id)
+        if lock is None:
+            lock = threading.Lock()
+            _APP_LOCKS[app_id] = lock
+        return lock
 
 
 class ProfileAutomation:
     """Versioned, selector-driven transfer flow for one application."""
 
-    def __init__(self, profile: AutomationProfile, adb: ADB, app: AppSpec) -> None:
+    def __init__(
+        self, profile: AutomationProfile, adb: ADB, app: AppSpec, clock=None, sleeper=None
+    ) -> None:
         self.profile = profile
         self.adb = adb
         self.app = app
@@ -284,9 +428,104 @@ class ProfileAutomation:
         self._order: Order | None = None
         self._challenge_kind = ChallengeKind.OTHER
         self._cancelled = False
+        self._clock = clock or time.monotonic
+        self._sleep = sleeper or time.sleep
+        self._lock = lock_for_app(app.app_id)
 
     def cancel(self) -> None:
         self._cancelled = True
+
+    # --- Phase B: deterministic UI engine (selector + polling only) ----------
+    def dump_ui(self) -> UIDump:
+        return self._dump()
+
+    @staticmethod
+    def _selectors(selector: Any) -> Sequence[Mapping[str, Any]]:
+        if isinstance(selector, (list, tuple)):
+            return selector
+        return [selector]
+
+    def _fingerprint(self, dump: UIDump) -> str:
+        for screen in self.profile.screens.values():
+            if not screen.required:
+                continue
+            has_required = all(dump.find(item) is not None for item in screen.required)
+            has_forbidden = any(dump.find(item) is not None for item in screen.forbidden)
+            if has_required and not has_forbidden:
+                return screen.name
+        return "UNKNOWN"
+
+    def screen_fingerprint(self) -> str:
+        return self._fingerprint(self._dump())
+
+    def dismiss_known_dialogs(self, dump=None) -> bool:
+        current = dump if dump is not None else self._dump()
+        for selector in self.profile.known_dialogs:
+            node = current.find(selector)
+            if node is not None:
+                self._tap(node)
+                return True
+        return False
+
+    def wait_for_screen(self, name: str, timeout: float, interval: float = 0.3) -> UIDump:
+        deadline = self._clock() + timeout
+        while True:
+            dump = self._dump()
+            current = self._fingerprint(dump)
+            if current == name:
+                return dump
+            if (
+                current == "UNKNOWN"
+                and self.profile.known_dialogs
+                and self.dismiss_known_dialogs(dump)
+            ):
+                if self._clock() >= deadline:
+                    raise ScreenTimeout(f"timed out waiting for screen {name}")
+                self._sleep(interval)
+                continue
+            if self._clock() >= deadline:
+                raise ScreenTimeout(f"timed out waiting for screen {name}")
+            self._sleep(interval)
+
+    def _resolve(self, selector: Any) -> Node:
+        node = self._dump().first(self._selectors(selector))
+        if node is None:
+            raise UIChanged("selector target is not on screen")
+        return node
+
+    def tap(self, selector: Any) -> None:
+        self._tap(self._resolve(selector))
+
+    def type_text(self, selector: Any, value: str, secret: bool = False) -> None:
+        node = self._resolve(selector)
+        self._tap(node)
+        self.adb.clear_focused()
+        if secret:
+            if not node.password:
+                raise AutomationError(
+                    ErrorCode.APPLICATION_UI_CHANGED,
+                    "refusing to type a secret into a field that is not a password field",
+                )
+            self.adb.type_secret(value)
+        else:
+            self.adb.text(value)
+
+    def clear_field(self, selector: Any) -> None:
+        node = self._resolve(selector)
+        self._tap(node)
+        self.adb.clear_focused()
+
+    def press_back(self) -> None:
+        self.adb.press_back()
+
+    def swipe_until(self, selector: Any, max_swipes: int = 5, duration_ms: int = 300) -> Node:
+        selectors = self._selectors(selector)
+        for _attempt in range(max_swipes + 1):
+            node = self._dump().first(selectors)
+            if node is not None:
+                return node
+            self.adb.swipe(360, 1000, 360, 400, duration_ms)
+        raise UIChanged("element not found after swipes")
 
     def _dump(self) -> UIDump:
         return self.adb.dump()
@@ -358,6 +597,14 @@ class ProfileAutomation:
         return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, "no result screen appeared")
 
     def run(self, order: Order) -> DeliveryResult:
+        if self.profile.raw.get("send_flow"):
+            from .transaction import DeliveryTransaction
+
+            return DeliveryTransaction(self, order, getattr(self, "journal", None)).run()
+        with self._lock:
+            return self._run_locked(order)
+
+    def _run_locked(self, order: Order) -> DeliveryResult:
         self._order = order
         self._open_app()
         time.sleep(1.0)
@@ -403,22 +650,71 @@ class ProfileAutomation:
             answer = ""  # never retain the value
         return self._wait_result(time.monotonic() + self.profile.result_timeout_seconds)
 
+    def _raise_challenge_from_screens(self, dump: UIDump) -> None:
+        """Raise ChallengeRequired when the current screen is a tagged challenge."""
+        for screen in self.profile.screens.values():
+            if not screen.challenge:
+                continue
+            required = self._selectors(screen.required)
+            if not required or any(dump.find(sel) is None for sel in required):
+                continue
+            if screen.challenge == "captcha":
+                kind = ChallengeKind.CAPTCHA
+                code = ErrorCode.CAPTCHA_REQUIRED
+            elif screen.challenge == "otp":
+                kind = ChallengeKind.OTP
+                code = ErrorCode.OTP_REQUIRED
+            else:
+                kind = ChallengeKind.OTHER
+                code = ErrorCode.HUMAN_CHALLENGE_FAILED
+            self._challenge_kind = kind
+            self._phase = "login_challenge"
+            raise ChallengeRequired(
+                ChallengeRequest(
+                    code=int(code),
+                    kind=kind,
+                    prompt="Challenge required for login: " + screen.challenge + ".",
+                    order_id="",
+                    application_id=self.app.app_id,
+                )
+            )
+
     def login(self, username: str, password: str) -> bool:
-        """Best-effort deterministic login.  Profiles may omit login selectors."""
+        """Deterministic login.  Reuses the persisted /data session when possible."""
         login = self.profile.login
-        if not isinstance(login, dict) or not login:
+        logged_in_check = self._selectors(self.profile.raw.get("logged_in_check", []))
+        if not isinstance(login, dict) or (not login and not logged_in_check):
             return False
         self._open_app()
-        time.sleep(1.0)
+        self._sleep(1.0)
+        dump = self._dump()
+        # A stored /data session is reused without ever touching the credential form.
+        if logged_in_check and dump.first(logged_in_check) is not None:
+            self._phase = "logged_in"
+            return True
+        if not login:
+            raise AutomationError(ErrorCode.EXPIRED_SESSION, "login is required but no flow is defined")
         self._type_into(login.get("username", []), username, "username field")
-        self._type_into(login.get("password", []), password, "password field")
+        # The password must reach a real password field and travel over stdin,
+        # never as a host argv element or a plain input-text command.
+        password_selectors = self._selectors(login.get("password", []))
+        node = self._require(self._dump(), password_selectors, "password field")
+        if not node.password:
+            raise AutomationError(
+                ErrorCode.APPLICATION_UI_CHANGED,
+                "refusing to type a secret into a field that is not a password field",
+            )
+        self._tap(node)
+        self.adb.clear_focused()
+        self.adb.type_secret(password)
         button = self._require(self._dump(), login.get("submit", []), "login button")
         self._tap(button)
-        time.sleep(1.0)
+        self._sleep(1.0)
         dump = self._dump()
         if dump.has_any_text(login.get("success_texts", [])):
             self._phase = "logged_in"
             return True
+        self._raise_challenge_from_screens(dump)
         if dump.has_any_text(login.get("invalid_texts", [])):
             raise AutomationError(ErrorCode.INVALID_CREDENTIALS, "login rejected")
         if dump.first(login.get("otp_field", [])) is not None:

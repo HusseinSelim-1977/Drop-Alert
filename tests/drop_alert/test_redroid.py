@@ -146,3 +146,31 @@ def test_stop_and_reset_use_runtime():
     manager.reset_nonpersistent(APP)
     assert any("stop" in call for call in calls)
     assert any("rm" in call for call in calls)
+
+
+def test_data_uses_per_app_host_bind_mount(monkeypatch):
+    monkeypatch.setattr("os.path.exists", lambda path: False)
+    manager = RedroidManager(state_dir="/var/lib/drop-alert", display_check=lambda: None)
+    cmd = manager.build_run_command(APP)
+    assert "/var/lib/drop-alert/demo:/data" in cmd
+    assert not any("drop-alert-data-demo:" in part for part in cmd)
+
+
+def test_data_dir_sanitises_the_app_id():
+    manager = RedroidManager(state_dir="/srv/data", display_check=lambda: None)
+    assert str(manager.data_dir("my app/../x")) == "/srv/data/my-app-..-x"
+
+
+def test_start_creates_the_host_data_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr("os.path.exists", lambda path: False)
+    calls = []
+
+    def runner(argv, timeout):
+        calls.append(list(argv))
+        return 0, "cid", ""
+
+    manager = RedroidManager(state_dir=str(tmp_path), runner=runner, display_check=lambda: None)
+    manager.start(APP)
+    assert (tmp_path / "demo").is_dir()
+    run_call = next(call for call in calls if "run" in call)
+    assert f"{tmp_path / 'demo'}:/data" in run_call

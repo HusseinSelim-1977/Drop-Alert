@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from typing import Callable
+from typing import Any, Callable
 
 from .alerts import AlertService
 from .automation.base import AutomationError, ChallengeRequired, UIChanged
@@ -56,6 +56,7 @@ class DeliveryEngine:
         self._locks: dict[str, asyncio.Lock] = {}
         self._active: dict[str, Automation] = {}
         self._last_activity: dict[str, float] = {}
+        self.events: Any = None
 
     def _lock(self, app_id: str) -> asyncio.Lock:
         if app_id not in self._locks:
@@ -65,6 +66,35 @@ class DeliveryEngine:
     @property
     def last_activity(self) -> dict[str, float]:
         return dict(self._last_activity)
+
+    def _emit(self, name: str, order_id: str, app_id: str) -> None:
+        self.store.audit("system", "state_change", name, f"{order_id} {app_id}")
+        bus = self.events
+        if bus is None:
+            return
+        from .events import Event
+
+        with contextlib.suppress(Exception):
+            bus.publish_nowait(Event.create(name, order_id=order_id, app_id=app_id))
+
+    def _terminal(self, order: Order, app_id: str, result: DeliveryResult) -> None:
+        if result.status == DeliveryStatus.DELIVERED:
+            self._emit("DELIVERED", order.order_id, app_id)
+        elif result.status == DeliveryStatus.FAILED:
+            self._emit("FAILED_SAFE", order.order_id, app_id)
+        elif result.status in (DeliveryStatus.NEEDS_REVIEW, DeliveryStatus.UNKNOWN):
+            self._emit("NEEDS_REVIEW", order.order_id, app_id)
+
+    def _bind_journal(self, automation: Automation, order: Order) -> None:
+        store = self.store
+        order_id = order.order_id
+
+        def journal(state: str) -> None:
+            with contextlib.suppress(Exception):
+                store.mark_journal(order_id, state)
+
+        with contextlib.suppress(Exception):
+            automation.journal = journal  # type: ignore[attr-defined]
 
     async def deliver(self, order_id: str) -> DeliveryResult | None:
         row = self.store.get_order(order_id)
@@ -85,12 +115,14 @@ class DeliveryEngine:
             order.validate()
         except ValueError as exc:
             result = DeliveryResult.failed(ErrorCode.ORDER_INVALID, str(exc))
+            self._terminal(order, order.application_id, result)
             self.store.finish_order(order_id, result)
             await self.alerts.transaction(order, result, order.application_id)
             return result
         app = self.apps.get(order.application_id)
         if app is None:
             result = DeliveryResult.failed(ErrorCode.CONFIGURATION_ERROR, "unknown application")
+            self._terminal(order, order.application_id, result)
             self.store.finish_order(order_id, result)
             await self.alerts.transaction(order, result, order.application_id)
             return result
@@ -107,6 +139,7 @@ class DeliveryEngine:
                 return result
             self._last_activity[app.app_id] = time.monotonic()
             result = await self._with_timeout(order, app)
+            self._terminal(order, app.app_id, result)
             self.store.finish_order(order_id, result)
             await self.alerts.transaction(order, result, app.name)
             self._last_activity[app.app_id] = time.monotonic()
@@ -155,6 +188,7 @@ class DeliveryEngine:
             return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, str(exc)[:300])
 
     async def _execute(self, order: Order, app: AppSpec) -> DeliveryResult:
+        self._emit("PREPARING", order.order_id, app.app_id)
         started = await asyncio.to_thread(self.containers.start, app)
         self.store.set_container_state(app.app_id, "starting")
         LOG.info("started container %s for %s", started, app.app_id)
@@ -166,8 +200,11 @@ class DeliveryEngine:
                 ErrorCode.REDROID_START_FAILED, "Android did not finish booting in time."
             )
         self.store.set_container_state(app.app_id, "running")
+        self._emit("READY", order.order_id, app.app_id)
         automation = self.automation_factory(app)
+        self._bind_journal(automation, order)
         self._active[order.order_id] = automation
+        self._emit("DELIVERING", order.order_id, app.app_id)
         try:
             result = await asyncio.to_thread(automation.run, order)
         except ChallengeRequired:
@@ -197,6 +234,7 @@ class DeliveryEngine:
         challenge_id = self.store.create_challenge(
             order.order_id, app.app_id, request.kind, request.prompt, expires
         )
+        self._emit("ChallengeRequired", order.order_id, app.app_id)
         self._active[order.order_id] = self._active.get(order.order_id) or self.automation_factory(app)
         result = DeliveryResult.needs_human(
             request.code, f"Security challenge #{challenge_id}: {request.prompt}"

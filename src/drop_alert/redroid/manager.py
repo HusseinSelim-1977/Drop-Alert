@@ -101,11 +101,22 @@ class RedroidManager:
             self._ports[app_id] = port
         return self._ports[app_id]
 
+    def data_dir(self, app_id: str) -> Path:
+        """Host bind-mount directory that holds one application's Android data.
+
+        Per-app state lives on the host (not a named volume) so it survives
+        container recreation, can be backed up, and is inspectable by the
+        operator.  The id is sanitised so it is always a safe single path
+        component.
+        """
+        safe = "".join(c if (c.isalnum() or c in "-_.") else "-" for c in app_id)
+        return self.state_dir / safe
+
     def build_run_command(self, app: AppSpec) -> list[str]:
         """Build the command.  Kept pure so it can be unit tested exactly."""
         name = self.container_name(app.app_id)
         port = self._port_for(app.app_id)
-        volume = f"drop-alert-data-{app.app_id}:/data"
+        volume = f"{self.data_dir(app.app_id)}:/data"
         # Hard ceiling: one container may never exceed 1.5 vCPU / 1536 MB.
         cpu_limit = min(float(app.cpu_limit), 1.5)
         memory_mb = min(int(app.memory_mb), 1536)
@@ -186,6 +197,14 @@ class RedroidManager:
         self._display_check()
         name = self.container_name(app.app_id)
         self._command([self.runtime, "rm", "-f", name])
+        data = self.data_dir(app.app_id)
+        try:
+            data.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise DropAlertError(
+                ErrorCode.REDROID_START_FAILED,
+                f"could not create the per-app data directory {data}: {exc}",
+            ) from exc
         code, out, err = self._command(self.build_run_command(app), timeout=120)
         if code != 0:
             raise DropAlertError(ErrorCode.REDROID_START_FAILED, err or out)
@@ -288,5 +307,5 @@ class RedroidManager:
         return [line.strip() for line in out.splitlines() if line.strip()] if code == 0 else []
 
     def reset_nonpersistent(self, app: AppSpec) -> None:
-        """Recreate the container while preserving the app-data volume."""
+        """Recreate the container while preserving the per-app host data dir."""
         self.stop(app, remove=True)

@@ -110,6 +110,11 @@ CREATE TABLE IF NOT EXISTS invites (
     expires_at REAL NOT NULL,
     used_by INTEGER
 );
+CREATE TABLE IF NOT EXISTS journal (
+    order_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -395,6 +400,20 @@ class Store:
                 (DeliveryStatus.PROCESSING.value, DeliveryStatus.NEEDS_HUMAN.value),
             ).fetchall()
             ids = [row["order_id"] for row in rows]
+            # Defensive: an order that durably reached the point of no return but
+            # never wrote a final state must also be reviewed, never resumed.
+            journal_rows = self._db.execute(
+                "SELECT o.order_id FROM orders o JOIN journal j ON j.order_id=o.order_id "
+                "WHERE j.state='about_to_confirm' AND o.status NOT IN (?,?,?)",
+                (
+                    DeliveryStatus.DELIVERED.value,
+                    DeliveryStatus.FAILED.value,
+                    DeliveryStatus.NEEDS_REVIEW.value,
+                ),
+            ).fetchall()
+            for row in journal_rows:
+                if row["order_id"] not in ids:
+                    ids.append(row["order_id"])
             if ids:
                 placeholders = ",".join("?" for _ in ids)
                 self._db.execute(
@@ -415,6 +434,20 @@ class Store:
                 )
                 self._db.commit()
             return ids
+
+    # -- delivery journal ---------------------------------------------
+    def mark_journal(self, order_id: str, state: str) -> None:
+        """Durably record a delivery-transaction milestone (e.g. about_to_confirm)."""
+        self._execute(
+            """INSERT INTO journal(order_id,state,updated_at) VALUES(?,?,?)
+               ON CONFLICT(order_id) DO UPDATE SET state=excluded.state,
+               updated_at=excluded.updated_at""",
+            (order_id, str(state)[:64], time.time()),
+        )
+
+    def journal_state(self, order_id: str) -> str | None:
+        row = self._one("SELECT state FROM journal WHERE order_id=?", (order_id,))
+        return row["state"] if row else None
 
     # -- challenges ---------------------------------------------------
     def create_challenge(

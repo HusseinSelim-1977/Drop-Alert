@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import getpass
 import json
 import logging
@@ -56,6 +57,13 @@ def build_parser() -> argparse.ArgumentParser:
     creds.add_argument("--username", required=True)
 
     sub.add_parser("session", help="show per-application session state").add_argument("app_id")
+
+    auto = sub.add_parser("automation", help="UI automation utilities")
+    auto_sub = auto.add_subparsers(dest="automation_command")
+    auto_check = auto_sub.add_parser(
+        "check", help="verify an app's install/version/login/screen without sending"
+    )
+    auto_check.add_argument("--app", required=True)
 
     try:
         from .deploy.cli import add_deploy_subcommands
@@ -174,6 +182,79 @@ def command_session(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_automation(args: argparse.Namespace) -> int:
+    if getattr(args, "automation_command", None) != "check":
+        print("Usage: drop-alert automation check --app <app_id>")
+        return 2
+    return command_automation_check(args)
+
+
+def command_automation_check(args: argparse.Namespace) -> int:
+    """Verify an app's automation readiness without sending any transfer."""
+    from pathlib import Path
+
+    from .automation.base import ADB, AutomationRegistry
+    from .automation.install import AppInstaller, InstallError
+    from .redroid.manager import RedroidManager
+
+    settings = _settings(args)
+    if args.app not in settings.apps:
+        print(f"Unknown application: {args.app}")
+        return 2
+    app = settings.apps[args.app]
+    store, _ = _open_store(settings, True)
+    containers = RedroidManager(
+        runtime=settings.redroid_runtime,
+        image=settings.redroid_image,
+        adb_host=settings.adb_host,
+        adb_base_port=settings.adb_base_port,
+        state_dir=settings.data_dir,
+    )
+    package_dir = Path(__file__).resolve().parent
+    registry = AutomationRegistry(
+        [str(package_dir / "automation" / "profiles"), str(Path(settings.data_dir) / "profiles")]
+    )
+    profile = registry.profile(app.automation)
+    adb = ADB(containers.adb_serial(app))
+    ok = True
+    try:
+        containers.start(app)
+        if not containers.wait_booted(app, 60.0):
+            print("FAIL: Android did not finish booting")
+            return 1
+        installer = AppInstaller(adb, profile, apk_dir=getattr(profile, "apk_dir", ""))
+        try:
+            install = installer.ensure_installed()
+        except InstallError as exc:
+            print(f"FAIL: {exc.plain_reason}")
+            return 1
+        version = install.version or "unknown"
+        print(f"install: {install.source} version={version}")
+        if profile.version_name:
+            if version == profile.version_name:
+                print(f"version pin: OK ({profile.version_name})")
+            else:
+                print(f"version pin: MISMATCH (expected {profile.version_name})")
+                ok = False
+        automation = registry.create(app, adb)
+        automation._open_app()
+        fingerprint = automation.screen_fingerprint()
+        print(f"fingerprint: {fingerprint}")
+        if fingerprint == "UNKNOWN":
+            print("screen: FAIL (no known screen matched)")
+            ok = False
+        has_credentials = store.load_credential(app.app_id) is not None
+        print(f"session: {store.get_setting('session:' + app.app_id, 'unknown')}")
+        print(f"credentials: {'stored' if has_credentials else 'missing'}")
+        if not has_credentials:
+            print("login: WARN (no stored credentials; run set-credentials)")
+        print("No transfer was sent.")
+    finally:
+        with contextlib.suppress(Exception):
+            containers.stop(app)
+    return 0 if ok else 1
+
+
 def command_run(args: argparse.Namespace) -> int:
     settings = _settings(args)
     configure_logging(
@@ -209,6 +290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "set-order-key": command_set_order_key,
         "set-credentials": command_set_credentials,
         "session": command_session,
+        "automation": command_automation,
         "run": command_run,
     }
     handler = handlers.get(args.command)

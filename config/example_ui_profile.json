@@ -1,0 +1,88 @@
+{
+  "profile_id": "example_ui",
+  "version": "1",
+  "package": "com.example.tokens",
+  "app_id": "example_ui",
+  "tos_acknowledged": true,
+  "keep_warm": false,
+  "version_name": "1.2.3",
+  "min_version": "1.2.0",
+  "apk_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "signing_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "permissions": [
+    "android.permission.POST_NOTIFICATIONS"
+  ],
+  "launch_intent": {
+    "action": "android.intent.action.MAIN",
+    "package": "com.example.tokens"
+  },
+  "known_dialogs": [
+    {"resource_id_suffix": ":id/not_now"},
+    {"text": "Later"}
+  ],
+  "screens": {
+    "home": {
+      "required": [{"resource_id_suffix": ":id/home"}],
+      "forbidden": [{"resource_id_suffix": ":id/password"}],
+      "sensitive": false,
+      "challenge": ""
+    },
+    "login": {
+      "required": [{"resource_id_suffix": ":id/login_button"}],
+      "forbidden": [],
+      "sensitive": true,
+      "challenge": ""
+    },
+    "otp": {
+      "required": [{"resource_id_suffix": ":id/otp"}],
+      "forbidden": [],
+      "sensitive": true,
+      "challenge": "otp"
+    },
+    "send": {
+      "required": [{"resource_id_suffix": ":id/recipient"}],
+      "forbidden": [],
+      "sensitive": false,
+      "challenge": ""
+    },
+    "review": {
+      "required": [{"resource_id_suffix": ":id/review"}],
+      "forbidden": [],
+      "sensitive": false,
+      "challenge": ""
+    },
+    "success": {
+      "required": [{"resource_id_suffix": ":id/success"}],
+      "forbidden": [],
+      "sensitive": false,
+      "challenge": ""
+    }
+  },
+  "login_flow": [
+    {"action": "type", "selector": {"resource_id_suffix": ":id/username"}, "value": "{{username}}"},
+    {"action": "type", "selector": {"resource_id_suffix": ":id/password"}, "value": "{{password}}", "secret": true},
+    {"action": "tap", "selector": {"resource_id_suffix": ":id/login_button"}}
+  ],
+  "logged_in_check": {"resource_id_suffix": ":id/home"},
+  "balance_selector": {"resource_id_suffix": ":id/balance"},
+  "balance_parser": "[0-9]+",
+  "fee_model": {"type": "none"},
+  "recipient_id_regex": "^[A-Za-z0-9_]{3,32}$",
+  "min_amount": 1,
+  "max_amount": 1000000,
+  "send_flow": [
+    {"action": "tap", "selector": {"resource_id_suffix": ":id/send"}},
+    {"action": "type", "selector": {"resource_id_suffix": ":id/recipient"}, "value": "{{recipient_id}}"},
+    {"action": "type", "selector": {"resource_id_suffix": ":id/amount"}, "value": "{{amount}}"},
+    {"action": "tap", "selector": {"resource_id_suffix": ":id/review"}},
+    {"action": "tap", "selector": {"resource_id_suffix": ":id/confirm"}, "point_of_no_return": true}
+  ],
+  "success_check": {"resource_id_suffix": ":id/success"},
+  "history_check": {"resource_id_suffix": ":id/history_row"},
+  "success_texts": ["Transfer successful"],
+  "failure_patterns": [],
+  "challenge_keywords": ["otp", "captcha"],
+  "otp_field": [{"resource_id_suffix": ":id/otp"}],
+  "captcha_field": [],
+  "challenge_submit": [{"resource_id_suffix": ":id/verify"}]
+}
