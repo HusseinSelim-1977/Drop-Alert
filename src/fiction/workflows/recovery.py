@@ -3,20 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fiction.models.events import Event
 
-
-async def _publish(bus: Any, event: Event) -> None:
-    publisher = getattr(bus, "publish", None) or getattr(bus, "emit", None)
-    if publisher is None:
-        return
-    result = publisher(event)
-    if inspect.isawaitable(result):
-        await result
+from .engine import BusProtocol, _publish
 
 
 class RecoveryPolicy:
@@ -29,7 +21,7 @@ class RecoveryPolicy:
 
     def __init__(
         self,
-        bus: Any = None,
+        bus: BusProtocol | None = None,
         max_attempts: int = 3,
         backoff: float = 1.0,
         sleep: Callable[[float], Awaitable[None]] | None = None,
@@ -49,9 +41,13 @@ class RecoveryPolicy:
         self.max_delay = float(max_delay)
 
     async def should_retry(self, attempt: int) -> bool:
-        """Return ``True`` while another attempt is permitted."""
+        """Return ``True`` while another attempt is permitted.
 
-        allowed = 0 <= attempt < self.max_attempts
+        ``attempt`` is the **most recent** attempt number.
+        ``should_retry(1)`` means "should we retry after attempt 1?"
+        """
+
+        allowed = attempt < self.max_attempts
         await self._emit(
             {
                 "workflow_id": self.workflow_id,

@@ -52,7 +52,12 @@ class PluginManifest:
         unknown = set(data) - known
         if unknown:
             raise PluginError(f"unknown manifest fields: {', '.join(sorted(unknown))}")
-        caps = frozenset(DriverCapability(c) for c in data.get("capabilities", ()))
+        caps: frozenset[DriverCapability] = frozenset()
+        for cap_str in data.get("capabilities", ()):
+            try:
+                caps = frozenset({*caps, DriverCapability(cap_str)})
+            except ValueError:
+                raise PluginError(f"unknown capability: {cap_str!r}") from None
         platforms = tuple(data.get("platforms", ("linux",)))
         return cls(
             id=str(data.get("id", "")),

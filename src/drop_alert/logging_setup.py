@@ -55,10 +55,10 @@ class CompressingRotatingFileHandler(RotatingFileHandler):
                 else:
                     os.replace(source, target)
         if os.path.exists(self.baseFilename):
-            with open(self.baseFilename, "rb") as source, gzip.open(
+            with open(self.baseFilename, "rb") as log_source, gzip.open(
                 f"{self.baseFilename}.1.gz", "wb"
-            ) as target:
-                shutil.copyfileobj(source, target)
+            ) as log_target:
+                shutil.copyfileobj(log_source, log_target)
             os.remove(self.baseFilename)
         if not self.delay:
             self.stream = self._open()

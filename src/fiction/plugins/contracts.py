@@ -26,7 +26,7 @@ class Plugin(ABC):
     valid (for example a notification adapter). The manager never assumes one.
     """
 
-    manifest: PluginManifest
+    manifest: PluginManifest | None = None
 
     @property
     def driver(self) -> Driver | None:

@@ -61,7 +61,7 @@ class LoginService:
                 return "The Redroid container did not boot."
             from .automation.base import ADB
 
-            automation = self.registry.create(app, ADB(self.containers.adb_serial(app)))  # type: ignore[arg-type]
+            automation = self.registry.create(app, ADB(self.containers.adb_serial(app)))
             ok = await asyncio.to_thread(
                 automation.login, credentials["username"], credentials["password"]
             )

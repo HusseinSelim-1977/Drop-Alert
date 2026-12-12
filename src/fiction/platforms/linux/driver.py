@@ -110,23 +110,23 @@ class LinuxDriver(Driver):
 
     async def find_element(self, locator: dict) -> Element | None:
         self._require(DriverCapability.ACCESSIBILITY)
-        return self._accessibility.find(locator)
+        return await self._accessibility.find(locator)
 
     async def click(self, element: Element) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.click(element)
+        return await self._input.click(element)
 
     async def type_text(self, element: Element | None, text: str) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.type_text(element, text)
+        return await self._input.type_text(element, text)
 
     async def scroll(self, amount: int) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.scroll(amount)
+        return await self._input.scroll(amount)
 
     async def inspect_accessibility_tree(self) -> AccessibilityNode | None:
         self._require(DriverCapability.ACCESSIBILITY)
-        return self._accessibility.tree()
+        return await self._accessibility.tree()
 
     async def get_session_state(self, app_id: str) -> str:
         self._require(DriverCapability.SESSION_STATE)
@@ -141,4 +141,4 @@ class LinuxDriver(Driver):
 
     async def inspect_screen(self) -> dict:
         self._require(DriverCapability.SCREEN_CAPTURE)
-        return self._screen.capture()
+        return await self._screen.capture()

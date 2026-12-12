@@ -17,9 +17,24 @@ class AccessibilityNode:
     id: str
     role: str
     name: str
-    children: tuple = ()
+    children: tuple[AccessibilityNode, ...] = ()
     enabled: bool = True
     bounds: tuple | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict) -> AccessibilityNode | None:
+        if not data or not isinstance(data, dict):
+            return None
+        return cls(
+            id=str(data.get("id", "")),
+            role=str(data.get("role", "")),
+            name=str(data.get("name", "")),
+            children=tuple(
+                node for c in data.get("children", []) if (node := cls.from_dict(c)) is not None
+            ),
+            enabled=bool(data.get("enabled", True)),
+            bounds=tuple(data["bounds"]) if data.get("bounds") else None,
+        )
 
 
 @dataclass(frozen=True)

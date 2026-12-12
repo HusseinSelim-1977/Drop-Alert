@@ -154,7 +154,7 @@ class DeliveryEngine:
             automation = self._active.get(order.order_id)
             if automation is not None and hasattr(automation, "cancel"):
                 with contextlib.suppress(Exception):
-                    automation.cancel()  # type: ignore[attr-defined]
+                    automation.cancel()
             await self._safe_reset(app)
             return DeliveryResult.needs_review(
                 ErrorCode.DELIVERY_TIMEOUT,

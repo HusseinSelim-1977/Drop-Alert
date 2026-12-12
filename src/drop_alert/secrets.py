@@ -17,7 +17,7 @@ from .errors import DropAlertError, ErrorCode
 try:  # imported lazily at class use time as well; this keeps --help usable
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 except Exception:  # noqa: BLE001 - optional until secrets are used
-    AESGCM = None  # type: ignore[assignment]
+    AESGCM = None  # type: ignore[assignment, misc]
 
 KEY_ENV = "DROP_ALERT_MASTER_KEY"
 KEY_FILE_ENV = "DROP_ALERT_KEY_FILE"

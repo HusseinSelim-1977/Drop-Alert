@@ -111,7 +111,7 @@ class Settings:
             )
             app.validate()
             apps.append(app)
-        allowed = set(cls.__dataclass_fields__)  # type: ignore[attr-defined]
+        allowed = set(cls.__dataclass_fields__)
         unknown = set(values) - allowed
         if unknown:
             raise ValueError("unknown configuration keys: " + ", ".join(sorted(unknown)))

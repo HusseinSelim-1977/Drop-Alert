@@ -97,10 +97,13 @@ class ResourceMonitor:
     def warnings(self, snapshot: dict[str, object] | None = None) -> list:
         data = snapshot or self.snapshot()
         warnings = []
-        if float(data["cpu_percent"]) >= self.thresholds["cpu"]:
-            warnings.append(f"CPU is at {data['cpu_percent']}%")
-        if float(data["ram_percent"]) >= self.thresholds["ram"]:
-            warnings.append(f"RAM is at {data['ram_percent']}%")
-        if float(data["disk_percent"]) >= self.thresholds["disk"]:
-            warnings.append(f"Disk is at {data['disk_percent']}%")
+        cpu = float(data["cpu_percent"])  # type: ignore[arg-type]
+        if cpu >= self.thresholds["cpu"]:
+            warnings.append(f"CPU is at {cpu}%")
+        ram = float(data["ram_percent"])  # type: ignore[arg-type]
+        if ram >= self.thresholds["ram"]:
+            warnings.append(f"RAM is at {ram}%")
+        disk = float(data["disk_percent"])  # type: ignore[arg-type]
+        if disk >= self.thresholds["disk"]:
+            warnings.append(f"Disk is at {disk}%")
         return warnings

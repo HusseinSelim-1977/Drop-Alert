@@ -305,7 +305,9 @@ class PreflightChecker:
     def check_memory(self) -> CheckResult:
         def enough(out: str) -> bool:
             match = re.search(r"MemTotal:\s+(\d+)\s+kB", out)
-            return bool(match) and int(match.group(1)) >= 3_700_000
+            if not match:
+                return False
+            return int(match.group(1)) >= 3_700_000
 
         return self._check(
             "at least 4 GB RAM",
@@ -345,7 +347,9 @@ class PreflightChecker:
 
         def enough(out: str) -> bool:
             match = re.search(r"(\d+)\s+(\d+)\s+(\d+)\s+\d+%", out)
-            return bool(match) and int(match.group(3)) * 1024 >= min_free_bytes
+            if not match:
+                return False
+            return int(match.group(3)) * 1024 >= min_free_bytes
 
         command = f"df -Pk {shlex.quote(app_data_dir)} 2>/dev/null | tail -1"
         return self._check("app data disk has free space", ErrorCode.DISK_FULL, command, enough)

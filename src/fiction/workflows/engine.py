@@ -7,7 +7,7 @@ import inspect
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Protocol
 
 from fiction.core.exceptions import WorkflowError
 from fiction.models.events import Event
@@ -15,7 +15,15 @@ from fiction.models.events import Event
 from .definitions import Step, WorkflowDefinition
 
 
-async def _publish(bus: Any, event: Event) -> None:
+class BusProtocol(Protocol):
+    """Minimal event bus interface for publishing events."""
+
+    async def publish(self, event: Event) -> int | None: ...
+
+
+async def _publish(bus: BusProtocol | None, event: Event) -> None:
+    if bus is None:
+        return
     publisher = getattr(bus, "publish", None) or getattr(bus, "emit", None)
     if publisher is None:
         return
@@ -34,6 +42,26 @@ class WorkflowResult:
 
 _FAILURE_STATES = frozenset({"FAILURE", "FAILED", "CANCELLED", "TIMEOUT"})
 
+# Canonical transition key formats tried in order.
+_TRANSITION_FORMATS: tuple[str, ...] = (
+    "{src}:{outcome}",
+    "{src}.{outcome}",
+    "{src}->{outcome}",
+)
+
+
+def _lookup_transition(
+    transitions: dict[str, str],
+    src: str,
+    outcome: str,
+) -> str | None:
+    """Look up a transition target by trying canonical key formats."""
+    for fmt in _TRANSITION_FORMATS:
+        key = fmt.format(src=src, outcome=outcome)
+        if key in transitions:
+            return transitions[key]
+    return None
+
 
 class WorkflowEngine:
     """Run :class:`WorkflowDefinition` objects step by step.
@@ -45,7 +73,7 @@ class WorkflowEngine:
 
     def __init__(
         self,
-        bus: Any,
+        bus: BusProtocol | None,
         handlers: dict[str, Callable[[Step, dict], Awaitable[bool]]] | None = None,
         clock: Callable[[], float] | None = None,
         max_transitions: int = 1000,
@@ -94,7 +122,7 @@ class WorkflowEngine:
     async def run(
         self,
         defn: WorkflowDefinition,
-        context: dict[str, Any] | None = None,
+        context: dict[str, object] | None = None,
     ) -> WorkflowResult:
         """Execute ``defn`` exactly once at a time per workflow id."""
 
@@ -152,7 +180,7 @@ class WorkflowEngine:
     async def _execute(
         self,
         defn: WorkflowDefinition,
-        context: dict[str, Any],
+        context: dict[str, object],
     ) -> WorkflowResult:
         step_map = {step.name: step for step in defn.steps}
         transitions = defn.transitions
@@ -239,7 +267,7 @@ class WorkflowEngine:
     async def _attempt_step(
         self,
         step: Step,
-        context: dict[str, Any],
+        context: dict[str, object],
         workflow_id: str,
     ) -> tuple[bool, str]:
         handler = self.handlers.get(step.action)
@@ -273,9 +301,9 @@ class WorkflowEngine:
         self,
         handler: Callable[[Step, dict], Awaitable[bool]],
         step: Step,
-        context: dict[str, Any],
+        context: dict[str, object],
     ) -> bool:
-        outcome: Any = handler(step, context)
+        outcome: object = handler(step, context)
         if inspect.isawaitable(outcome):
             outcome = await outcome
         return bool(outcome)
@@ -287,44 +315,53 @@ class WorkflowEngine:
         outcome: str,
         *,
         success: bool,
-        context: dict[str, Any],
+        context: dict[str, object],
     ) -> str | None:
         normalized = str(outcome).strip().upper()
-        for key in (
-            f"{current}:{normalized}",
-            f"{current}.{normalized}",
-            f"{current}->{normalized}",
-        ):
-            if key in transitions:
-                return transitions[key]
 
+        # 1. Try canonical key formats: "SRC:OUTCOME", "SRC.OUTCOME", "SRC->OUTCOME"
+        target = _lookup_transition(transitions, current, normalized)
+        if target is not None:
+            return target
+
+        # 2. On failure, try error_outcome from context (non-destructive)
         if not success:
-            error_outcome = context.pop("error_outcome", None)
-            if error_outcome:
+            error_outcome = context.get("error_outcome")
+            if error_outcome is not None:
                 error_key = str(error_outcome).strip().upper()
-                for key in (f"{current}:{error_key}", f"{current}.{error_key}"):
-                    if key in transitions:
-                        return transitions[key]
-            for failure_key in (f"{current}:FAILED", f"{current}:FAILURE"):
-                if failure_key in transitions:
-                    return transitions[failure_key]
-            return transitions.get("FAILURE") or transitions.get("FAILED")
+                target = _lookup_transition(transitions, current, error_key)
+                if target is not None:
+                    return target
+            # 3. Hardcoded failure fallback keys
+            for failure_key in ("FAILED", "FAILURE"):
+                target = _lookup_transition(transitions, current, failure_key)
+                if target is not None:
+                    return target
+            # 4. Bare transition keys
+            if "FAILURE" in transitions:
+                return transitions["FAILURE"]
+            if "FAILED" in transitions:
+                return transitions["FAILED"]
 
-        if current in transitions:
+        # 5. Bare current-state key (unconditional next step) — only on success.
+        #    On failure, an implicit fallback to the current state's bare key
+        #    would silently turn an error into a success, which is wrong.
+        if success and current in transitions:
             return transitions[current]
         return None
 
     @staticmethod
-    def _take_outcome(context: dict[str, Any]) -> str | None:
+    def _take_outcome(context: dict[str, object]) -> str | None:
+        """Read an outcome hint from context without mutating it."""
         for key in ("outcome", "result", "state"):
             if key in context:
-                value = context.pop(key)
+                value = context[key]
                 if value is not None:
                     return str(value)
         return None
 
-    async def _emit(self, name: str, payload: dict[str, Any]) -> None:
+    async def _emit(self, name: str, payload: dict[str, object]) -> None:
         await _publish(self.bus, Event(name, payload))
 
 
-__all__ = ["WorkflowEngine", "WorkflowResult"]
+__all__ = ["BusProtocol", "WorkflowEngine", "WorkflowResult"]

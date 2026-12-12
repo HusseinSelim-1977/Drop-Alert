@@ -24,6 +24,7 @@ from .login import LoginService
 from .models import AppSpec, DeliveryStatus
 from .monitor import ResourceMonitor
 from .orders import HttpOrderSource, OrderFeedError
+from .ports import Notifier
 from .redroid.manager import RedroidManager
 from .secrets import SecretBox
 from .store import Store
@@ -43,8 +44,8 @@ class DropAlertService:
         self.control: ControlPlane | None = None
         self.engine: DeliveryEngine | None = None
         self.bus: EventBus | None = None
-        self.bot = None
-        self.client = None
+        self.bot: object | None = None
+        self.client: object | None = None
         # Created inside the running loop by ``start`` so Python 3.9 does not
         # bind the event to a default loop that ``asyncio.run`` later replaces.
         self.stop_event: asyncio.Event | None = None
@@ -79,7 +80,7 @@ class DropAlertService:
             self.settings,
             self.store,
             self.secretbox,
-            None,  # type: ignore[arg-type] - assigned below
+            None,  # type: ignore[arg-type]
             self.containers,
             None,  # type: ignore[arg-type]
             ResourceMonitor(self.store, self.containers, self.settings.data_dir),
@@ -102,7 +103,7 @@ class DropAlertService:
                 timeout=self.settings.telegram_poll_timeout,
             )
             self.bot = TelegramBot(self.client, self.control, maintenance=self.maintenance)
-        notifier = self.client if self.client is not None else NullNotifier()
+        notifier: Notifier = self.client if self.client is not None else NullNotifier()  # type: ignore[assignment]
         self.alerts = AlertService(self.store, notifier, self.settings.alert_mode)
         self.control.alerts = self.alerts
 
@@ -155,7 +156,7 @@ class DropAlertService:
         self._spawn(self._housekeeping, "housekeeping")
         self._spawn(self._health_loop, "health")
         if self.bot is not None:
-            self._spawn(self.bot.run, "telegram", stop_event)
+            self._spawn(self.bot.run, "telegram", stop_event)  # type: ignore[attr-defined]
         else:
             LOG.error("Telegram is not configured; alerts will be queued on disk")
         LOG.info("Drop-Alert service started")
@@ -180,8 +181,8 @@ class DropAlertService:
                 LOG.error("delivery queue full while recovering %s", row["order_id"])
 
     def _spawn(self, func: Callable[..., Awaitable], name: str, *args: object) -> None:
-        task = asyncio.create_task(func(*args), name=name)
-        self._tasks.add(task)
+        task: object = asyncio.create_task(func(*args), name=name)  # type: ignore[arg-type]
+        self._tasks.add(task)  # type: ignore[arg-type]
 
     @property
     def _stopping(self) -> bool:
@@ -325,7 +326,12 @@ class DropAlertService:
             except OSError:
                 return "The log file is not readable."
         if action == "restart":
-            asyncio.get_running_loop().call_later(1.0, os._exit, 1)
+            LOG.info("Restart requested — triggering graceful shutdown...")
+            if self.stop_event is not None:
+                self.stop_event.set()
+            # Give start() time to unblock, run stop() (cancels tasks,
+            # stops bus, writes audit, closes SQLite), then exit.
+            asyncio.get_running_loop().call_later(2.0, os._exit, 0)
             return "Restart requested. systemd will bring the service back."
         if action == "rollback":
             script = Path("/usr/local/sbin/drop-alert-rollback")

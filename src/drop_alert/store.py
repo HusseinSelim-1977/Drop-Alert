@@ -458,7 +458,7 @@ class Store:
                VALUES(?,?,?,?, 'pending', ?, ?)""",
             (order_id, app_id, kind.value, prompt[:1000], time.time(), expires_at),
         )
-        return int(cur.lastrowid)
+        return int(cur.lastrowid or 0)
 
     def get_challenge(self, challenge_id: int) -> dict[str, Any] | None:
         return self._one("SELECT * FROM challenges WHERE id=?", (int(challenge_id),))
@@ -510,7 +510,7 @@ class Store:
             "INSERT INTO alerts(created_at,payload) VALUES(?,?)",
             (time.time(), json.dumps(payload, separators=(",", ":"), ensure_ascii=False)),
         )
-        return int(cur.lastrowid)
+        return int(cur.lastrowid or 0)
 
     def pending_alerts(self, limit: int = 20) -> list[dict[str, Any]]:
         return self._many(

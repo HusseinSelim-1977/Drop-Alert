@@ -20,8 +20,11 @@ class LinuxAccessibilityBackend:
 
     async def find(self, locator: dict) -> Element | None:
         """Find an element by locator."""
-        # Simplified implementation
-        return self._tree.get("title")
+        # Simplified implementation: map AccessibilityNode → Element
+        node = self._tree.get("title")
+        if node is None:
+            return None
+        return Element(id=node.id, role=node.role, name=node.name, bounds=node.bounds)
 
     async def tree(self) -> AccessibilityNode | None:
         """Return the accessibility tree."""

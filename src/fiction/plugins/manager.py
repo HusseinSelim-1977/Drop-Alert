@@ -56,6 +56,8 @@ class PluginManager:
     def register(self, plugin: Plugin) -> PluginManifest:
         """Validate and record a plugin without running it."""
         manifest = plugin.manifest
+        if manifest is None:
+            raise PluginError(f"plugin {plugin.__class__.__name__!r} has no manifest")
         if manifest.id in self._records:
             raise PluginError(f"plugin already registered: {manifest.id!r}")
         if not manifest.supports_platform(self.platform):
@@ -77,15 +79,17 @@ class PluginManager:
             await record.plugin.initialize(self._context())
             driver = record.plugin.driver
             if driver is not None:
-                declared = record.plugin.manifest.capabilities
-                actual = frozenset(driver.capabilities.items)
+                manifest = record.plugin.manifest
+                assert manifest is not None
+                declared = manifest.capabilities
+                actual = driver.capabilities.items
                 if actual != declared:
                     raise PluginError(
                         f"plugin {plugin_id!r} capability mismatch: "
                         f"declared {sorted(c.value for c in declared)}, "
                         f"driver {sorted(c.value for c in actual)}"
                     )
-                self.drivers.register(record.plugin.manifest.id, driver)
+                self.drivers.register(manifest.id, driver)
         except Exception as exc:  # isolation boundary: a plugin must not crash the core
             record.state = PluginState.FAILED
             record.error = f"{type(exc).__name__}: {exc}"
@@ -145,12 +149,12 @@ class PluginManager:
         """Register and activate a discovery result, isolating bad plugins."""
         report = LoadReport(errors=list(result.errors))
         for plugin in result.plugins:
-            plugin_id = plugin.manifest.id
             try:
-                self.register(plugin)
+                manifest = self.register(plugin)
             except PluginError as exc:
-                report.failed[plugin_id] = str(exc)
+                report.failed[plugin.manifest.id if plugin.manifest else "unknown"] = str(exc)
                 continue
+            plugin_id = manifest.id
             if await self.activate(plugin_id):
                 report.activated.append(plugin_id)
             else:
@@ -170,4 +174,4 @@ class PluginManager:
         try:
             await plugin.shutdown()
         except Exception as exc:  # isolation boundary: cleanup must not mask the cause
-            LOGGER.warning("plugin %s shutdown error: %s", plugin.manifest.id, exc)
+            LOGGER.warning("plugin %s shutdown error: %s", plugin.manifest.id if plugin.manifest else "unknown", exc)

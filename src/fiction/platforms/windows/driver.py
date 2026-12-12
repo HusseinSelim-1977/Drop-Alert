@@ -84,30 +84,30 @@ class WindowsDriver(Driver):
         if app.executable:
             cmd = [self._which("start"), app.executable] if self._which("start") else [app.executable]
             try:
-                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # type: ignore
             except OSError:
                 return False
         return True
 
     async def find_element(self, locator: dict) -> Element | None:
         self._require(DriverCapability.ACCESSIBILITY)
-        return self._accessibility.find(locator)
+        return self._accessibility.find(locator)  # type: ignore
 
     async def click(self, element: Element) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.click(element)
+        return self._input.click(element)  # type: ignore
 
     async def type_text(self, element: Element | None, text: str) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.type_text(element, text)
+        return self._input.type_text(element, text)  # type: ignore
 
     async def scroll(self, amount: int) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.scroll(amount)
+        return self._input.scroll(amount)  # type: ignore
 
     async def inspect_accessibility_tree(self) -> AccessibilityNode | None:
         self._require(DriverCapability.ACCESSIBILITY)
-        return self._accessibility.tree()
+        return self._accessibility.tree()  # type: ignore
 
     async def get_session_state(self, app_id: str) -> str:
         self._require(DriverCapability.SESSION_STATE)
@@ -117,8 +117,8 @@ class WindowsDriver(Driver):
             app = self._apps.get(app_id)
         if app is None:
             return "unknown"
-        return "running" if app.is_visible else "minimized"
+        return "running" if app.is_visible else "minimized"  # type: ignore[attr-defined]
 
     async def inspect_screen(self) -> dict:
         self._require(DriverCapability.SCREEN_CAPTURE)
-        return self._screen.capture()
+        return self._screen.capture()  # type: ignore

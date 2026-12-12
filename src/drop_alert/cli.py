@@ -228,7 +228,7 @@ def command_automation_check(args: argparse.Namespace) -> int:
         except InstallError as exc:
             print(f"FAIL: {exc.plain_reason}")
             return 1
-        version = install.version or "unknown"
+        version = install.version_name or "unknown"
         print(f"install: {install.source} version={version}")
         if profile.version_name:
             if version == profile.version_name:

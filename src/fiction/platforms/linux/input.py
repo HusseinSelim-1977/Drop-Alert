@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable, Mapping
-from typing import Any
 
-from fiction.models.applications import Element
+from fiction.models.applications import ActionResult, Element
 
 
 class LinuxInputBackend:
@@ -19,15 +18,15 @@ class LinuxInputBackend:
         self._which = which
         self._element: Element | None = None
 
-    async def click(self, element: Element) -> dict[str, Any]:
+    async def click(self, element: Element) -> ActionResult:
         """Simulate a click on an element."""
         self._element = element
-        return {"x": 100, "y": 200, "button": "left"}
+        return ActionResult(ok=True, action="click", detail=f"clicked {element.id}")
 
-    async def type_text(self, element: Element | None, text: str) -> dict[str, Any]:
+    async def type_text(self, element: Element | None, text: str) -> ActionResult:
         """Type text into an element."""
-        return {"text": text, "element": element.id if element else "default"}
+        return ActionResult(ok=True, action="type_text", detail=text)
 
-    async def scroll(self, amount: int) -> dict[str, Any]:
+    async def scroll(self, amount: int) -> ActionResult:
         """Scroll by an amount."""
-        return {"delta": amount}
+        return ActionResult(ok=True, action="scroll", detail=str(amount))

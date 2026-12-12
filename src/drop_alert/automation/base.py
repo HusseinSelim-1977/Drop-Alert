@@ -59,7 +59,7 @@ class UIChanged(AutomationError):
 class ChallengeRequired(AutomationError):
     def __init__(self, request: ChallengeRequest) -> None:
         self.request = request
-        super().__init__(request.code, request.prompt)
+        super().__init__(ErrorCode(request.code), request.prompt)
 
 
 class ScreenTimeout(AutomationError):
@@ -99,7 +99,7 @@ class ADB:
         remote = "/sdcard/drop_alert_window.xml"
         self.shell("uiautomator", "dump", remote, timeout=timeout)
         code, out, err = self._runner(
-            ["adb", "-s", self.serial, "exec-out", "cat", remote], timeout=timeout
+            ["adb", "-s", self.serial, "exec-out", "cat", remote], timeout
         )
         if code != 0 or not out.strip():
             raise AutomationError(ErrorCode.DELIVERY_UNKNOWN, err or "uiautomator dump failed")
