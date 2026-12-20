@@ -361,6 +361,8 @@ class FictionConfig:
                 raise ConfigurationError(f"configuration section {key!r} must be a mapping")
             if key in _SECTIONS:
                 setattr(config, key, _deep_merge(getattr(config, key), value))
+            elif hasattr(cls, key):
+                raise ConfigurationError(f"reserved configuration section name: {key!r}")
             else:
                 setattr(config, key, dict(value))
         return config

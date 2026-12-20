@@ -25,13 +25,18 @@ KEY_FILE_ENV = "DROP_ALERT_KEY_FILE"
 
 def _decode_key(raw: str) -> bytes:
     raw = raw.strip()
-    for decoder in (base64.b64decode, bytes.fromhex):
-        try:
-            key = decoder(raw) if decoder is not base64.b64decode else decoder(raw, validate=True)
-        except Exception:  # noqa: BLE001
-            continue
+    try:
+        key = base64.b64decode(raw, validate=True)
         if len(key) == 32:
             return key
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        key = bytes.fromhex(raw)
+        if len(key) == 32:
+            return key
+    except ValueError:
+        pass
     if len(raw.encode("utf-8")) == 32:
         return raw.encode("utf-8")
     raise DropAlertError(ErrorCode.SECRET_STORE_ERROR, "master key must be 32 bytes")
@@ -61,7 +66,7 @@ def generate_key() -> str:
 
 class SecretBox:
     def __init__(self, key: bytes | None = None) -> None:
-        self._key = key or load_key()
+        self._key = load_key() if key is None else key
         if len(self._key) != 32:
             raise DropAlertError(ErrorCode.SECRET_STORE_ERROR, "master key must be 32 bytes")
         if AESGCM is None:

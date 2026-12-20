@@ -28,6 +28,12 @@ class SSHGateway:
         known_hosts: set[str] | None = None,
         sender: Callable[[dict[str, Any]], bool] | None = None,
     ) -> None:
+        if not host or any(ch.isspace() for ch in host) or host.startswith("-"):
+            raise SecurityError(f"Invalid SSH host: {host!r}")
+        if user is not None and (
+            not user or any(ch.isspace() for ch in user) or user.startswith("-") or "@" in user
+        ):
+            raise SecurityError(f"Invalid SSH user: {user!r}")
         self.host = host
         self.user = user
         self.host_key_policy = host_key_policy
@@ -40,6 +46,8 @@ class SSHGateway:
         return f"{self.user}@{self.host}" if self.user else self.host
 
     def trust_host_key(self, host_key: str) -> None:
+        if not host_key or any(ch.isspace() for ch in host_key) or host_key.startswith("-"):
+            raise SecurityError(f"Invalid SSH host key target: {host_key!r}")
         self._known_hosts.add(host_key)
 
     def _verify_host(self) -> None:

@@ -138,6 +138,10 @@ class EventRepository:
         self.db = db
 
     def append(self, event: Event) -> int:
+        ts = getattr(event, "timestamp", None)
+        if ts is None:
+            ts = getattr(event, "created_at", 0.0)
+        created_at = float(ts if ts is not None else 0.0)
         cur = self.db.execute(
             """
             INSERT INTO events (name, source, payload, created_at)
@@ -147,13 +151,7 @@ class EventRepository:
                 getattr(event, "name", ""),
                 getattr(event, "source", ""),
                 _json_dumps(getattr(event, "payload", None)),
-                float(
-                    getattr(
-                        event,
-                        "timestamp",
-                        getattr(event, "created_at", 0.0),
-                    )
-                ),
+                created_at,
             ),
         )
         lastrowid = cur.lastrowid
@@ -179,19 +177,24 @@ class WorkflowRepository:
     def _definition(value: Any) -> str:
         if isinstance(value, str):
             return value
+        if is_dataclass(value) and not isinstance(value, type):
+            value = asdict(value)
         return _json_dumps(value)
 
     def save(self, workflow: Any) -> None:
+        if isinstance(workflow, type):
+            raise TypeError("workflow must be an instance, not a class")
         if isinstance(workflow, Mapping):
             data = dict(workflow)
         elif is_dataclass(workflow) and not isinstance(workflow, type):
             data = asdict(workflow)
         else:
+            workflow_obj: Any = workflow
             data = {
-                "id": workflow.id,
-                "definition": workflow.definition,
-                "state": workflow.state,
-                "updated_at": workflow.updated_at,
+                "id": workflow_obj.id,
+                "definition": workflow_obj.definition,
+                "state": workflow_obj.state,
+                "updated_at": workflow_obj.updated_at,
             }
         self.db.execute(
             """

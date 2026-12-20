@@ -56,10 +56,12 @@ def discover_entry_points(group: str = ENTRY_POINT_GROUP) -> DiscoveryResult:
         return DiscoveryResult((), (f"entry points: {type(exc).__name__}: {exc}",))
     for entry in entries:
         try:
-            plugin = entry.load()
-            if not isinstance(plugin, Plugin):
+            loaded = entry.load()
+            if not isinstance(loaded, Plugin) and callable(loaded):
+                loaded = loaded()
+            if not isinstance(loaded, Plugin):
                 raise PluginError(f"{entry.name!r} is not a Plugin")
-            plugins.append(plugin)
+            plugins.append(loaded)
         except Exception as exc:  # isolation boundary: one bad entry point
             errors.append(f"{entry.name}: {type(exc).__name__}: {exc}")
     return DiscoveryResult(tuple(plugins), tuple(errors))

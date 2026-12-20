@@ -18,7 +18,7 @@ from fiction.models.events import Event
 class Runtime:
     """Own the core services and their startup/shutdown ordering."""
 
-    def __init__(self, config: FictionConfig | dict[str, Any] | None = None) -> None:
+    def __init__(self, config: FictionConfig | Mapping[str, Any] | None = None) -> None:
         if config is None:
             config = FictionConfig.load()
         elif isinstance(config, Mapping):

@@ -7,6 +7,7 @@ import time
 import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -27,10 +28,10 @@ from drop_alert.telegram.client import TelegramClient, TelegramError  # noqa: E4
 
 class FakeClient:
     def __init__(self) -> None:
-        self.sent = []
-        self.edits = []
-        self.deleted = []
-        self.answered = []
+        self.sent: list[dict[str, Any]] = []
+        self.edits: list[dict[str, Any]] = []
+        self.deleted: list[tuple[int, int]] = []
+        self.answered: list[dict[str, Any]] = []
         self.fail_delete = False
 
     async def send_message(self, chat_id, text, reply_markup=None, parse_mode=None):
@@ -71,7 +72,7 @@ class FakeClient:
 
 class FakeStore:
     def __init__(self) -> None:
-        self.audit_calls = []
+        self.audit_calls: list[tuple[Any, str, str, str]] = []
         self.challenges = {
             42: {
                 "id": 42,
@@ -109,7 +110,7 @@ class FakeStore:
 
 class FakeLogin:
     def __init__(self) -> None:
-        self.calls = []
+        self.calls: list[str] = []
 
     async def login(self, app_id):
         self.calls.append(app_id)
@@ -127,13 +128,13 @@ class FakeControl:
             apps={"app1": SimpleNamespace(name="App One")},
         )
         self.login = FakeLogin()
-        self.pauses = []
-        self.order_keys = []
-        self.credentials = []
-        self.challenge_answers = []
+        self.pauses: list[tuple[Any, str, bool]] = []
+        self.order_keys: list[tuple[Any, str, str]] = []
+        self.credentials: list[tuple[Any, str, str, str]] = []
+        self.challenge_answers: list[tuple[Any, int, str]] = []
         self.status_calls = 0
-        self.alert_modes = []
-        self.login_calls = []
+        self.alert_modes: list[tuple[Any, str]] = []
+        self.login_calls: list[str] = []
         self.invite_result = "Invite accepted. You are now viewer."
 
     def user(self, tg_id):

@@ -32,6 +32,8 @@ class RecoveryPolicy:
             raise ValueError("max_attempts must be at least 1")
         if backoff < 0:
             raise ValueError("backoff must not be negative")
+        if max_delay < 0:
+            raise ValueError("max_delay must not be negative")
 
         self.bus = bus
         self.max_attempts = int(max_attempts)
@@ -62,7 +64,12 @@ class RecoveryPolicy:
         """Sleep for the exponential delay for ``attempt`` and return it."""
 
         exponent = max(0, attempt - 1)
-        seconds = min(self.backoff * (2.0**exponent), self.max_delay)
+        if self.backoff == 0 or self.max_delay == 0:
+            seconds = 0.0
+        elif exponent >= 1024:
+            seconds = self.max_delay
+        else:
+            seconds = min(self.backoff * (2.0**exponent), self.max_delay)
         await self._emit(
             {
                 "workflow_id": self.workflow_id,

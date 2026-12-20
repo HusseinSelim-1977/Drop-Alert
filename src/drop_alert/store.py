@@ -342,7 +342,7 @@ class Store:
                 result.detail[:1000],
                 json.dumps(
                     {
-                        "status": result.status.value,
+                        "status": status.value,
                         "error_code": int(result.error_code),
                         "detail": result.detail[:1000],
                         "screenshot_path": result.screenshot_path,
@@ -476,11 +476,12 @@ class Store:
         )
 
     def answer_challenge(self, challenge_id: int, telegram_id: int) -> bool:
+        now = time.time()
         with self._lock:
             cur = self._db.execute(
                 "UPDATE challenges SET status='answered',answered_by=?,answered_at=? "
                 "WHERE id=? AND status='pending' AND expires_at>?",
-                (int(telegram_id), time.time(), int(challenge_id), time.time()),
+                (int(telegram_id), now, int(challenge_id), now),
             )
             self._db.commit()
             return cur.rowcount == 1
@@ -536,9 +537,11 @@ class Store:
             row = self._db.execute("SELECT * FROM invites WHERE code=?", (code,)).fetchone()
             if not row or row["used_by"] is not None or row["expires_at"] <= now:
                 return None
-            self._db.execute(
+            cur = self._db.execute(
                 "UPDATE invites SET used_by=? WHERE code=? AND used_by IS NULL",
                 (int(telegram_id), code),
             )
             self._db.commit()
+            if cur.rowcount != 1:
+                return None
             return Role(row["role"])

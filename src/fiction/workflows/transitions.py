@@ -91,7 +91,7 @@ def _coerce(state: SessionState | str) -> SessionState | None:
         return SessionState[name]
     except KeyError:
         try:
-            return SessionState(state)
+            return SessionState(state.strip())
         except ValueError:
             return None
 

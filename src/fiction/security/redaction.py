@@ -1,8 +1,17 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
+
+
+def _replace_match_group(match: re.Match[str], *groups: int) -> str:
+    for group in groups:
+        if match.group(group) is not None:
+            start = match.start(group) - match.start(0)
+            end = match.end(group) - match.start(0)
+            return f"{match.group(0)[:start]}[REDACTED]{match.group(0)[end:]}"
+    return match.group(0)
 
 
 class Redaction:
@@ -28,17 +37,19 @@ class Redaction:
         (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
         (
             re.compile(
-                r"\b(?:api[_-]?key|apikey|access[_-]?token|secret[_-]?key)\b[\"']?\s*[:=]\s*([\"']?)([^\s,\"']+)\1",
+                r"\b(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|secret[_-]?key|token|secret)\b"
+                r"[\"']?\s*[:=]\s*(?:([\"'])([^\n]*?)\1|([^\s,\"';]+))",
                 re.IGNORECASE,
             ),
-            lambda m: m.group(0).replace(m.group(2), "[REDACTED]"),
+            lambda m: _replace_match_group(m, 2, 3),
         ),
         (
             re.compile(
-                r"\b(password|passwd|pwd)\b[\"']?\s*[:=]\s*([\"']?)([^\s,\"']+)\2",
+                r"\b(?:password|passwd|pwd)\b"
+                r"[\"']?\s*[:=]\s*(?:([\"'])([^\n]*?)\1|([^\s,\"';]+))",
                 re.IGNORECASE,
             ),
-            lambda m: m.group(0).replace(m.group(3), "[REDACTED]"),
+            lambda m: _replace_match_group(m, 2, 3),
         ),
         (re.compile(r"\b\d{6}\b"), "[REDACTED-OTP]"),
         (
@@ -64,7 +75,7 @@ class Redaction:
         return normalized in cls._SENSITIVE_KEYS
 
     @classmethod
-    def redact_mapping(cls, data: dict[str, Any]) -> dict[str, Any]:
+    def redact_mapping(cls, data: Mapping[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in data.items():
             if cls._is_sensitive_key(key):
@@ -75,7 +86,7 @@ class Redaction:
 
     @classmethod
     def _redact_value(cls, value: Any) -> Any:
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             return cls.redact_mapping(value)
         if isinstance(value, list):
             return [cls._redact_value(v) for v in value]

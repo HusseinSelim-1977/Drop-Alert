@@ -47,7 +47,12 @@ class NotificationService:
         return previous is not None and (now - previous) < self.dedup_window
 
     def _format_data(self, data: dict[str, Any]) -> str:
-        text = json.dumps(data, separators=(",", ":"), sort_keys=True, default=str)
+        text = json.dumps(
+            data,
+            separators=(",", ":"),
+            sort_keys=True,
+            default=lambda obj: Redaction.redact(str(obj)),
+        )
         if len(text) > self.max_length:
             if self.max_length <= 3:
                 text = text[: max(0, self.max_length)]
@@ -63,7 +68,13 @@ class NotificationService:
             return False
         data = self._event_data(event)
         formatted = self._format_data(data)
-        dedup_key = json.dumps(data, separators=(",", ":"), sort_keys=True, default=str)
+        dedup_key = json.dumps(
+            data,
+            separators=(",", ":"),
+            sort_keys=True,
+            default=lambda obj: Redaction.redact(str(obj)),
+        )
+        previous_ts = self._recent.get(dedup_key)
         if self._is_duplicate(dedup_key, time.monotonic()):
             return False
         payload = {
@@ -71,6 +82,12 @@ class NotificationService:
             "message": formatted,
         }
         try:
-            return bool(await self.transport.send(payload))
+            sent = bool(await self.transport.send(payload))
         except Exception:
-            return False
+            sent = False
+        if not sent:
+            if previous_ts is None:
+                self._recent.pop(dedup_key, None)
+            else:
+                self._recent[dedup_key] = previous_ts
+        return sent

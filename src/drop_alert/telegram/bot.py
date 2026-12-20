@@ -93,7 +93,7 @@ class TelegramBot:
         while not stop_event.is_set():
             poll_timeout = self._poll_timeout()
             try:
-                updates = await self.client.get_updates(offset=offset, timeout=poll_timeout)
+                updates = await self._poll_updates(stop_event, offset, poll_timeout)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - do not log URL or payload
@@ -106,12 +106,37 @@ class TelegramBot:
                 if stop_event.is_set():
                     return
                 update_id = update.get("update_id")
-                if isinstance(update_id, int):
+                if isinstance(update_id, int) and not isinstance(update_id, bool):
                     offset = update_id + 1
                 try:
                     await self.handle_update(update)
                 except Exception:  # noqa: BLE001
                     LOG.warning("Telegram update handling failed")
+
+    async def _poll_updates(
+        self, stop_event: asyncio.Event, offset: int | None, poll_timeout: int
+    ) -> list[dict]:
+        poll_task = asyncio.create_task(
+            self.client.get_updates(offset=offset, timeout=poll_timeout)
+        )
+        stop_task = asyncio.create_task(stop_event.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {poll_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if stop_event.is_set() and poll_task not in done:
+                return []
+            return await poll_task
+        except BaseException:
+            for task in (poll_task, stop_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(poll_task, stop_task, return_exceptions=True)
+            raise
 
     async def handle_update(self, update: dict) -> None:
         if not isinstance(update, dict):
@@ -371,14 +396,21 @@ class TelegramBot:
 
     # -- incoming messages -------------------------------------------
     async def _on_message(self, message: dict) -> None:
-        chat = message.get("chat") or {}
-        sender = message.get("from") or {}
+        chat = message.get("chat")
+        sender = message.get("from")
+        if not isinstance(chat, dict) or not isinstance(sender, dict):
+            return
+        if sender.get("is_bot"):
+            return
         chat_id = chat.get("id")
         tg_id = sender.get("id")
         if chat_id is None or tg_id is None:
             return
-        chat_id = int(chat_id)
-        tg_id = int(tg_id)
+        try:
+            chat_id = int(chat_id)
+            tg_id = int(tg_id)
+        except (TypeError, ValueError):
+            return
         text = str(message.get("text") or "").strip()
         message_id = message.get("message_id")
         if not text:
@@ -570,7 +602,11 @@ class TelegramBot:
                 return
             if not await self._need_args(tg_id, chat_id, args, "Usage: /login <application_id>"):
                 return
-            await self._reply(chat_id, str(await self.control.login.login(args[0])))
+            login_mgr = getattr(self.control, "login", None)
+            if login_mgr is None:
+                await self._reply(chat_id, "Login is not available.")
+                return
+            await self._reply(chat_id, str(await login_mgr.login(args[0])))
             return
         if command == "password":
             if not await self._need(tg_id, chat_id, Role.OWNER):
@@ -626,6 +662,7 @@ class TelegramBot:
             self._record_invalid(tg_id)
             await self._reply(chat_id, "Unknown application.")
             return
+        self._pending_challenge.pop(tg_id, None)
         self._pending[tg_id] = _PendingSecret("order_key", app_id)
         await self._reply(
             chat_id,
@@ -637,6 +674,7 @@ class TelegramBot:
             self._record_invalid(tg_id)
             await self._reply(chat_id, "Unknown application.")
             return
+        self._pending_challenge.pop(tg_id, None)
         self._pending[tg_id] = _PendingSecret("credentials_username", app_id)
         await self._reply(
             chat_id,
@@ -708,16 +746,26 @@ class TelegramBot:
 
     # -- incoming callbacks ------------------------------------------
     async def _on_callback(self, callback: dict) -> None:
-        sender = callback.get("from") or {}
+        sender = callback.get("from")
+        if not isinstance(sender, dict) or sender.get("is_bot"):
+            return
         tg_id = sender.get("id")
         if tg_id is None:
             return
-        tg_id = int(tg_id)
+        try:
+            tg_id = int(tg_id)
+        except (TypeError, ValueError):
+            return
         callback_id = str(callback.get("id") or "")
         data = str(callback.get("data") or "")
-        message = callback.get("message") or {}
-        chat = message.get("chat") or {}
-        chat_id = int(chat.get("id", tg_id))
+        raw_message = callback.get("message")
+        message = raw_message if isinstance(raw_message, dict) else {}
+        raw_chat = message.get("chat")
+        chat = raw_chat if isinstance(raw_chat, dict) else {}
+        try:
+            chat_id = int(chat.get("id", tg_id))
+        except (TypeError, ValueError):
+            chat_id = tg_id
         message_id = message.get("message_id")
 
         if self.control.user(tg_id) is None:
@@ -743,6 +791,8 @@ class TelegramBot:
         self, tg_id: int, chat_id: int, message_id: int | None, data: str
     ) -> str:
         if data == "menu":
+            self._pending.pop(tg_id, None)
+            self._pending_challenge.pop(tg_id, None)
             await self._show_menu(tg_id, chat_id, message_id, "")
             return ""
         if data in {"status", "apps", "tx", "security", "server", "alerts", "users"}:
@@ -786,7 +836,10 @@ class TelegramBot:
             if not self._allowed(tg_id, Role.ADMIN):
                 self._audit(tg_id, "authorization", "denied", "admin")
                 return "Only an owner or admin can log in."
-            return str(await self.control.login.login(app_id))
+            login_mgr = getattr(self.control, "login", None)
+            if login_mgr is None:
+                return "Login is not available."
+            return str(await login_mgr.login(app_id))
         if data.startswith("logout:"):
             app_id = data[7:]
             if not self._allowed(tg_id, Role.ADMIN):
@@ -866,6 +919,7 @@ class TelegramBot:
                 and float(expires) <= time.time()
             ):
                 return "That challenge expired. A new one will appear if needed."
+        self._pending.pop(tg_id, None)
         self._pending_challenge[tg_id] = challenge_id
         await self._reply(
             chat_id,

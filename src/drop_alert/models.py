@@ -104,11 +104,12 @@ class Order:
             raise ValueError("application_id is required")
         if not self.buyer_user_id or len(self.buyer_user_id) > 200:
             raise ValueError("buyer_user_id is required")
-        if not isinstance(self.token_amount, int) or self.token_amount <= 0:
+        if isinstance(self.token_amount, bool) or not isinstance(self.token_amount, int) or self.token_amount <= 0:
             raise ValueError("token_amount must be a positive integer")
         if self.token_amount > 1_000_000_000:
             raise ValueError("token_amount is unreasonably large")
-        if self.expires_at is not None and (now or time.time()) >= self.expires_at:
+        current_time = now if now is not None else time.time()
+        if self.expires_at is not None and current_time >= self.expires_at:
             raise ValueError("order expired")
         if not self.confirmed:
             raise ValueError("order is not confirmed by the third party")
@@ -144,6 +145,8 @@ class Order:
         Unknown fields are retained in ``payload`` for audit only.
         """
         raw_amount = data.get("token_amount", data.get("amount"))
+        if isinstance(raw_amount, (bool, float)):
+            raise ValueError("token_amount must be an integer")
         try:
             amount = int(raw_amount)
         except (TypeError, ValueError) as exc:

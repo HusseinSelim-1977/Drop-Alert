@@ -50,7 +50,7 @@ class ControlPlane:
         self.alerts = alerts
         self.monitor = monitor
         self.login = login
-        self.started_at = started_at or time.time()
+        self.started_at = time.time() if started_at is None else started_at
 
     # -- identity -----------------------------------------------------
     def user(self, telegram_id: int) -> User | None:
@@ -102,7 +102,10 @@ class ControlPlane:
     def create_invite(self, actor: int, role: str, ttl_seconds: int = 300) -> str:
         if not self.authorize(actor, Role.OWNER):
             return "Only the owner can create invites."
-        parsed = Role.parse(role)
+        try:
+            parsed = Role.parse(role)
+        except ValueError:
+            return "Role must be owner, admin, or viewer."
         code = secrets.token_urlsafe(9)
         self.store.create_invite(code, parsed, actor, time.time() + ttl_seconds)
         self.store.audit(str(actor), "create_invite", parsed.value, "")
@@ -222,6 +225,8 @@ class ControlPlane:
     def pause(self, actor: int, app_id: str, paused: bool) -> str:
         if not self.authorize(actor, Role.ADMIN):
             return "Only an owner or admin can pause or resume applications."
+        if app_id not in self.settings.apps and self.store.app_state(app_id) is None:
+            return "Unknown application."
         self.store.set_app_paused(app_id, paused)
         if not paused:
             self.store.set_app_health(app_id, True, "")

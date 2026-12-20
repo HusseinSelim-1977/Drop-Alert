@@ -134,13 +134,16 @@ class ADB:
         except OSError as exc:
             raise AutomationError(ErrorCode.REDROID_START_FAILED, str(exc)) from exc
         try:
-            proc.communicate(command, timeout=timeout)
+            _, stderr = proc.communicate(command, timeout=timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()
             raise AutomationError(
                 ErrorCode.REDROID_START_FAILED, "secret typing timed out"
             ) from None
+        if proc.returncode != 0:
+            detail = (stderr or "").strip() or f"adb shell exited with {proc.returncode}"
+            raise AutomationError(ErrorCode.REDROID_START_FAILED, detail)
 
     def press_back(self) -> None:
         self.shell("input", "keyevent", "KEYCODE_BACK")
@@ -282,6 +285,76 @@ class UIDump:
     def has_any_text(self, needles: Sequence[str]) -> bool:
         haystack = self.text().casefold()
         return any(needle.casefold() in haystack for needle in needles)
+
+    def elements(self) -> list[dict[str, Any]]:
+        """Serializable element list for profile authoring/discovery."""
+        out: list[dict[str, Any]] = []
+        for node in self.nodes:
+            if not node.visible:
+                continue
+            x1, y1, x2, y2 = node.bounds
+            out.append(
+                {
+                    "resource_id": node.resource_id,
+                    "text": node.text,
+                    "description": node.description,
+                    "class": node.class_name,
+                    "clickable": node.clickable,
+                    "password": node.password,
+                    "focused": node.focused,
+                    "bounds": [x1, y1, x2, y2],
+                    "center": [node.center[0], node.center[1]],
+                    "size": [x2 - x1, y2 - y1],
+                }
+            )
+        return out
+
+def _selector_for(node: Node) -> dict[str, Any]:
+    if node.resource_id:
+        return {"resource_id": node.resource_id}
+    if node.description:
+        return {"description": node.description}
+    if node.text:
+        return {"text": node.text}
+    return {"class_contains": node.class_name.rsplit(".", 1)[-1]} if node.class_name else {}
+
+def classify_elements(dump: UIDump) -> dict[str, Any]:
+    """Heuristic field map for profile authoring (review before use)."""
+    roles: dict[str, dict[str, Any]] = {}
+    items = []
+    for node in dump.nodes:
+        if not node.visible:
+            continue
+        hay = " ".join([node.resource_id, node.text, node.description, node.class_name]).casefold()
+        role = ""
+        action = "tap" if node.clickable else "view"
+        if node.password or any(k in hay for k in ("password", "passwd", "pin_code")):
+            role, action = "password_field", "type_secret"
+        elif any(k in hay for k in ("user", "email", "phone", "login_id", "account")) and "button" not in hay:
+            role, action = "username_field", "type"
+        elif any(k in hay for k in ("otp", "2fa", "verification_code", "one_time", "code_field")):
+            role, action = "otp_field", "type"
+        elif any(k in hay for k in ("amount", "token", "quantity", "qty")):
+            role, action = "amount_field", "type"
+        elif any(k in hay for k in ("recipient", "address", "wallet", "beneficiary", "to_field")):
+            role, action = "recipient_field", "type"
+        elif any(k in hay for k in ("login", "sign in", "signin", "log in")) and node.clickable:
+            role, action = "login_button", "tap"
+        elif any(k in hay for k in ("confirm", "send", "transfer", "submit", "continue", "next")) and node.clickable:
+            role, action = "confirm_button", "tap"
+        elif node.clickable and node.text:
+            action = "tap"
+        entry = {
+            "role": role or "unknown",
+            "action": action,
+            "selector": _selector_for(node),
+            "bounds": list(node.bounds),
+            "center": list(node.center),
+        }
+        items.append(entry)
+        if role and role not in roles:
+            roles[role] = entry
+    return {"roles": roles, "elements": items}
 
 
 @dataclass(frozen=True)
@@ -600,7 +673,8 @@ class ProfileAutomation:
         if self.profile.raw.get("send_flow"):
             from .transaction import DeliveryTransaction
 
-            return DeliveryTransaction(self, order, getattr(self, "journal", None)).run()
+            with self._lock:
+                return DeliveryTransaction(self, order, getattr(self, "journal", None)).run()
         with self._lock:
             return self._run_locked(order)
 
@@ -633,21 +707,44 @@ class ProfileAutomation:
         return self._wait_result(time.monotonic() + self.profile.result_timeout_seconds)
 
     def submit_challenge(self, answer: str) -> DeliveryResult:
-        if self._phase != "submitted":
+        if self._phase not in {"submitted", "login_challenge"}:
             raise AutomationError(ErrorCode.HUMAN_CHALLENGE_FAILED, "no transaction is awaiting a challenge")
         if not answer.strip() or len(answer) > 64:
             raise AutomationError(ErrorCode.HUMAN_CHALLENGE_FAILED, "invalid challenge answer")
-        selectors = (
-            self.profile.captcha_field
-            if self._challenge_kind == ChallengeKind.CAPTCHA
-            else self.profile.otp_field
-        )
+        login = self.profile.login if isinstance(self.profile.login, dict) else {}
+        if self._phase == "login_challenge":
+            selectors = (
+                login.get("captcha_field", [])
+                if self._challenge_kind == ChallengeKind.CAPTCHA
+                else login.get("otp_field", [])
+            )
+            submit_selectors = login.get("challenge_submit", []) or login.get("submit", [])
+        else:
+            selectors = (
+                self.profile.captcha_field
+                if self._challenge_kind == ChallengeKind.CAPTCHA
+                else self.profile.otp_field
+            )
+            submit_selectors = self.profile.challenge_submit
         try:
             self._type_into(selectors, answer, "challenge field")
-            submit = self._require(self._dump(), self.profile.challenge_submit, "challenge submit button")
+            submit = self._require(self._dump(), submit_selectors, "challenge submit button")
             self._tap(submit)
         finally:
             answer = ""  # never retain the value
+        if self._phase == "login_challenge":
+            self._sleep(1.0)
+            dump = self._dump()
+            logged_in_check = self._selectors(self.profile.raw.get("logged_in_check", []))
+            if (logged_in_check and dump.first(logged_in_check) is not None) or dump.has_any_text(
+                login.get("success_texts", [])
+            ):
+                self._phase = "logged_in"
+                return DeliveryResult.delivered()
+            self._raise_challenge_from_screens(dump)
+            if dump.has_any_text(login.get("invalid_texts", [])):
+                raise AutomationError(ErrorCode.INVALID_CREDENTIALS, "login rejected")
+            raise AutomationError(ErrorCode.EXPIRED_SESSION, "login state could not be confirmed after challenge")
         return self._wait_result(time.monotonic() + self.profile.result_timeout_seconds)
 
     def _raise_challenge_from_screens(self, dump: UIDump) -> None:
@@ -681,9 +778,11 @@ class ProfileAutomation:
 
     def login(self, username: str, password: str) -> bool:
         """Deterministic login.  Reuses the persisted /data session when possible."""
-        login = self.profile.login
-        logged_in_check = self._selectors(self.profile.raw.get("logged_in_check", []))
-        if not isinstance(login, dict) or (not login and not logged_in_check):
+        login = self.profile.login if isinstance(self.profile.login, dict) else {}
+        raw = self.profile.raw if isinstance(self.profile.raw, dict) else {}
+        login_flow = raw.get("login_flow", [])
+        logged_in_check = self._selectors(raw.get("logged_in_check", []))
+        if not login and not login_flow and not logged_in_check:
             return False
         self._open_app()
         self._sleep(1.0)
@@ -692,8 +791,40 @@ class ProfileAutomation:
         if logged_in_check and dump.first(logged_in_check) is not None:
             self._phase = "logged_in"
             return True
-        if not login:
+        if login:
+            self._login_legacy(login, username, password)
+        elif isinstance(login_flow, list) and login_flow:
+            self._login_flow(login_flow, username, password)
+        else:
             raise AutomationError(ErrorCode.EXPIRED_SESSION, "login is required but no flow is defined")
+        dump = self._dump()
+        success_texts = login.get("success_texts", []) if login else raw.get("success_texts", [])
+        if logged_in_check and dump.first(logged_in_check) is not None:
+            self._phase = "logged_in"
+            return True
+        if dump.has_any_text(success_texts):
+            self._phase = "logged_in"
+            return True
+        self._raise_challenge_from_screens(dump)
+        invalid_texts = login.get("invalid_texts", []) if login else raw.get("invalid_texts", [])
+        if dump.has_any_text(invalid_texts):
+            raise AutomationError(ErrorCode.INVALID_CREDENTIALS, "login rejected")
+        otp_field = login.get("otp_field", []) if login else raw.get("otp_field", [])
+        if dump.first(otp_field) is not None:
+            self._challenge_kind = ChallengeKind.OTP
+            self._phase = "login_challenge"
+            raise ChallengeRequired(
+                ChallengeRequest(
+                    code=int(ErrorCode.OTP_REQUIRED),
+                    kind=ChallengeKind.OTP,
+                    prompt="One-time password required for login.",
+                    order_id="",
+                    application_id=self.app.app_id,
+                )
+            )
+        raise AutomationError(ErrorCode.EXPIRED_SESSION, "login state could not be confirmed")
+
+    def _login_legacy(self, login: dict[str, Any], username: str, password: str) -> None:
         self._type_into(login.get("username", []), username, "username field")
         # The password must reach a real password field and travel over stdin,
         # never as a host argv element or a plain input-text command.
@@ -710,26 +841,42 @@ class ProfileAutomation:
         button = self._require(self._dump(), login.get("submit", []), "login button")
         self._tap(button)
         self._sleep(1.0)
-        dump = self._dump()
-        if dump.has_any_text(login.get("success_texts", [])):
-            self._phase = "logged_in"
-            return True
-        self._raise_challenge_from_screens(dump)
-        if dump.has_any_text(login.get("invalid_texts", [])):
-            raise AutomationError(ErrorCode.INVALID_CREDENTIALS, "login rejected")
-        if dump.first(login.get("otp_field", [])) is not None:
-            self._challenge_kind = ChallengeKind.OTP
-            self._phase = "login_challenge"
-            raise ChallengeRequired(
-                ChallengeRequest(
-                    code=int(ErrorCode.OTP_REQUIRED),
-                    kind=ChallengeKind.OTP,
-                    prompt="One-time password required for login.",
-                    order_id="",
-                    application_id=self.app.app_id,
-                )
-            )
-        raise AutomationError(ErrorCode.EXPIRED_SESSION, "login state could not be confirmed")
+
+    def _login_flow(self, steps: list[Any], username: str, password: str) -> None:
+        values = {"{{username}}": username, "{{password}}": password}
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                raise AutomationError(ErrorCode.CONFIGURATION_ERROR, f"login_flow[{index}] must be object")
+            action = str(step.get("action", "tap"))
+            if action == "back":
+                self.adb.press_back()
+                self._sleep(0.5)
+                continue
+            if action == "wait":
+                self._sleep(float(step.get("seconds", 1.0)))
+                continue
+            selector = step.get("selector")
+            selectors = self._selectors(step.get("selectors") or selector or [])
+            node = self._require(self._dump(), selectors, f"login_flow[{index}]")
+            if action == "tap":
+                self._tap(node)
+            elif action == "type":
+                raw_value = str(step.get("value", ""))
+                value = values.get(raw_value, raw_value)
+                if step.get("secret") or raw_value == "{{password}}":
+                    if not node.password:
+                        raise AutomationError(
+                            ErrorCode.APPLICATION_UI_CHANGED,
+                            "refusing to type a secret into a field that is not a password field",
+                        )
+                    self._tap(node)
+                    self.adb.clear_focused()
+                    self.adb.type_secret(value)
+                else:
+                    self._type_into(selectors, value, f"login_flow[{index}]")
+            else:
+                raise AutomationError(ErrorCode.CONFIGURATION_ERROR, f"login_flow[{index}] unknown action {action}")
+            self._sleep(0.5)
 
 
 def load_profile(path: str) -> AutomationProfile:
@@ -749,7 +896,15 @@ class AutomationRegistry:
         if name in self._cache:
             return self._cache[name]
         candidates = [Path(name)]
-        candidates.extend(Path(directory) / f"{name}.json" for directory in self._dirs)
+        for directory in self._dirs:
+            base = Path(directory)
+            candidates.extend(
+                [
+                    base / f"{name}.json",
+                    base / name / "profile.json",
+                    base / name / f"{name}.json",
+                ]
+            )
         for candidate in candidates:
             if candidate.is_file():
                 profile = load_profile(str(candidate))

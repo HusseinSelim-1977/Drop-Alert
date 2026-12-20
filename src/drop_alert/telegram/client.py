@@ -8,6 +8,7 @@ logged, stored in an exception message, or returned from this module.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
 import urllib.error
@@ -38,7 +39,11 @@ class TelegramClient:
     ) -> None:
         self._token = str(token or "")
         self.owner_chat_id = owner_chat_id
-        self.timeout = int(timeout) if int(timeout) > 0 else 25
+        try:
+            parsed_timeout = int(timeout)
+        except (TypeError, ValueError):
+            parsed_timeout = 25
+        self.timeout = parsed_timeout if parsed_timeout > 0 else 25
         self.api_base = str(api_base or DEFAULT_API_BASE).rstrip("/")
 
     def __repr__(self) -> str:  # never expose the token
@@ -55,14 +60,15 @@ class TelegramClient:
         return value
 
     # -- low level ----------------------------------------------------
-    def _post(self, url: str, payload: bytes) -> bytes:
+    def _post(self, url: str, payload: bytes, timeout: int | None = None) -> bytes:
         request = urllib.request.Request(
             url,
             data=payload,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+        effective_timeout = self.timeout if timeout is None else max(1, int(timeout))
+        with urllib.request.urlopen(request, timeout=effective_timeout) as response:
             return response.read()
 
     @staticmethod
@@ -75,8 +81,13 @@ class TelegramClient:
             return 0.0
         return max(0.0, min(value, 30.0))
 
-    async def call(self, method: str, **params: Any) -> dict:
+    async def call(self, method: str, **params: Any) -> Any:
         """Call one Bot API method and return its ``result`` value."""
+        return await self._call(method, **params)
+
+    async def _call(
+        self, method: str, *, request_timeout: int | None = None, **params: Any
+    ) -> Any:
         token = urllib.parse.quote(self._token, safe="")
         url = f"{self.api_base}/bot{token}/{method}"
         payload = json.dumps(params, separators=(",", ":")).encode("utf-8")
@@ -84,18 +95,21 @@ class TelegramClient:
         last_status = 0
         for attempt in range(MAX_RETRIES + 1):
             try:
-                raw = await asyncio.to_thread(self._post, url, payload)
+                raw = await asyncio.to_thread(self._post, url, payload, request_timeout)
             except urllib.error.HTTPError as exc:
-                last_status = int(exc.code)
-                if exc.code == 429 and attempt < MAX_RETRIES:
-                    wait = self._retry_after(exc) or delay
-                    await asyncio.sleep(max(0.5, min(wait, 30.0)))
-                    delay = min(delay * 2, 30.0)
-                    continue
+                try:
+                    last_status = int(exc.code)
+                    if exc.code == 429 and attempt < MAX_RETRIES:
+                        wait = self._retry_after(exc) or delay
+                        await asyncio.sleep(max(0.5, min(wait, 30.0)))
+                        delay = min(delay * 2, 30.0)
+                        continue
+                finally:
+                    exc.close()
                 raise TelegramError(
                     self._scrub(f"Telegram {method} failed with HTTP {last_status}")
                 ) from None
-            except urllib.error.URLError:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
                 raise TelegramError(f"Telegram {method} network error") from None
             try:
                 data = json.loads(raw.decode("utf-8", "replace"))
@@ -111,13 +125,15 @@ class TelegramClient:
 
     # -- polling ------------------------------------------------------
     async def get_updates(self, offset: int | None = None, timeout: int = 25) -> list[dict]:
+        poll_timeout = max(0, int(timeout))
         params: dict[str, Any] = {
-            "timeout": int(timeout),
+            "timeout": poll_timeout,
             "allowed_updates": ["message", "callback_query"],
         }
         if offset is not None:
             params["offset"] = int(offset)
-        result = await self.call("getUpdates", **params)
+        request_timeout = max(self.timeout, poll_timeout + 10)
+        result = await self._call("getUpdates", request_timeout=request_timeout, **params)
         if isinstance(result, list):
             return [item for item in result if isinstance(item, dict)]
         return []

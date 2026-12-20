@@ -110,7 +110,7 @@ def test_journal_precedes_single_confirm_tap():
 
 def test_recipient_mismatch_backs_out_before_confirm():
     adb = FakeTxADB(happy_dumps(readback=("bob", "10")))
-    journaled = []
+    journaled: list[str] = []
     result = DeliveryTransaction(engine(adb), order(), journal=journaled.append).run()
     assert result.status == DeliveryStatus.FAILED
     assert result.error_code == int(ErrorCode.APPLICATION_UI_CHANGED)
@@ -120,7 +120,7 @@ def test_recipient_mismatch_backs_out_before_confirm():
 
 def test_insufficient_balance_fails_safe():
     adb = FakeTxADB(happy_dumps(balance="Balance 5"))
-    journaled = []
+    journaled: list[str] = []
     result = DeliveryTransaction(engine(adb), order(), journal=journaled.append).run()
     assert result.status == DeliveryStatus.FAILED
     assert result.error_code == int(ErrorCode.INSUFFICIENT_BALANCE)
@@ -152,7 +152,7 @@ def test_balance_mismatch_needs_review():
 def test_engine_run_delegates_send_flow():
     adb = FakeTxADB(happy_dumps())
     eng = engine(adb)
-    journaled = []
+    journaled: list[str] = []
     eng.journal = journaled.append
     result = eng.run(order())
     assert result.status == DeliveryStatus.DELIVERED

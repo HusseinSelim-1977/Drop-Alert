@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Callable
 
 from drop_alert.alerts import AlertService
 from drop_alert.automation.base import ChallengeRequired
@@ -58,6 +59,7 @@ class Containers:
 class Automation:
     def __init__(self, result: DeliveryResult) -> None:
         self.result = result
+        self.journal: Callable[[str], None] | None = None
 
     def run(self, order: Order) -> DeliveryResult:
         return self.result
@@ -142,7 +144,7 @@ def test_happy_path_emits_lifecycle_events_and_journal(tmp_path):
     assert all(event.payload == {"order_id": order.order_id, "app_id": "demo"} for event in bus.events)
 
     # The engine bound a durable journal callback that writes the confirmed state.
-    assert callable(getattr(automation, "journal", None))
+    assert automation.journal is not None
     automation.journal("about_to_confirm")
     assert store.journal_state(order.order_id) == "about_to_confirm"
 

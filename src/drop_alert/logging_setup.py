@@ -34,8 +34,12 @@ class RedactionFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
             record.msg = redact(record.msg)
-        if record.args:
-            record.args = tuple(redact(str(arg)) if isinstance(arg, str) else arg for arg in record.args)
+        if isinstance(record.args, dict):
+            record.args = {
+                k: redact(v) if isinstance(v, str) else v for k, v in record.args.items()
+            }
+        elif isinstance(record.args, tuple):
+            record.args = tuple(redact(arg) if isinstance(arg, str) else arg for arg in record.args)
         return True
 
 
@@ -46,19 +50,22 @@ class CompressingRotatingFileHandler(RotatingFileHandler):
         if self.stream:
             self.stream.close()
             self.stream = None
-        for index in range(self.backupCount - 1, 0, -1):
-            source = f"{self.baseFilename}.{index}.gz"
-            target = f"{self.baseFilename}.{index + 1}.gz"
-            if os.path.exists(source):
-                if index + 1 > self.backupCount:
-                    os.remove(source)
-                else:
-                    os.replace(source, target)
-        if os.path.exists(self.baseFilename):
-            with open(self.baseFilename, "rb") as log_source, gzip.open(
-                f"{self.baseFilename}.1.gz", "wb"
-            ) as log_target:
-                shutil.copyfileobj(log_source, log_target)
+        if self.backupCount > 0:
+            for index in range(self.backupCount - 1, 0, -1):
+                source = f"{self.baseFilename}.{index}.gz"
+                target = f"{self.baseFilename}.{index + 1}.gz"
+                if os.path.exists(source):
+                    if index + 1 > self.backupCount:
+                        os.remove(source)
+                    else:
+                        os.replace(source, target)
+            if os.path.exists(self.baseFilename):
+                with open(self.baseFilename, "rb") as log_source, gzip.open(
+                    f"{self.baseFilename}.1.gz", "wb"
+                ) as log_target:
+                    shutil.copyfileobj(log_source, log_target)
+                os.remove(self.baseFilename)
+        elif os.path.exists(self.baseFilename):
             os.remove(self.baseFilename)
         if not self.delay:
             self.stream = self._open()
@@ -82,10 +89,13 @@ def configure_logging(
     root = logging.getLogger()
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
     for existing in list(root.handlers):
-        if isinstance(existing, logging.StreamHandler) and not isinstance(
-            existing, logging.FileHandler
+        if isinstance(existing, CompressingRotatingFileHandler) or (
+            isinstance(existing, logging.StreamHandler)
+            and not isinstance(existing, logging.FileHandler)
         ):
             root.removeHandler(existing)
+            if isinstance(existing, CompressingRotatingFileHandler):
+                existing.close()
     root.addHandler(handler)
     if console:
         stream = logging.StreamHandler()

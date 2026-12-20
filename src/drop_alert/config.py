@@ -95,23 +95,23 @@ class Settings:
             if not isinstance(item, Mapping):
                 raise ValueError("each application must be an object")
             app = AppSpec(
-                app_id=str(item.get("app_id", item.get("id", ""))),
-                name=str(item.get("name", "")),
-                package=str(item.get("package", "")),
-                automation=str(item.get("automation", "")),
-                poll_url=str(item.get("poll_url", "")),
+                app_id=str(item.get("app_id") or item.get("id") or ""),
+                name=str(item.get("name") or ""),
+                package=str(item.get("package") or ""),
+                automation=str(item.get("automation") or ""),
+                poll_url=str(item.get("poll_url") or ""),
                 idle_seconds=int(item.get("idle_seconds", 300)),
                 cpu_limit=float(item.get("cpu_limit", 1.5)),
                 memory_mb=int(item.get("memory_mb", 1536)),
                 enabled=bool(item.get("enabled", True)),
-                image=str(item.get("image", "redroid/redroid:11.0.0-latest")),
+                image=str(item.get("image") or "redroid/redroid:11.0.0-latest"),
                 active_poll_seconds=int(item.get("active_poll_seconds", 5)),
                 idle_poll_seconds=int(item.get("idle_poll_seconds", 60)),
-                version=str(item.get("version", "1")),
+                version=str(item.get("version") or "1"),
             )
             app.validate()
             apps.append(app)
-        allowed = set(cls.__dataclass_fields__)
+        allowed = set(cls.__dataclass_fields__) - {"raw", "applications"}
         unknown = set(values) - allowed
         if unknown:
             raise ValueError("unknown configuration keys: " + ", ".join(sorted(unknown)))
@@ -121,6 +121,7 @@ class Settings:
     @classmethod
     def load(cls, path: str | None = None) -> Settings:
         env_path = os.environ.get("DROP_ALERT_CONFIG")
+        explicit = path or env_path
         if path is None and env_path:
             path = env_path
         selected: Path | None = None
@@ -132,6 +133,8 @@ class Settings:
             if expanded.is_file():
                 selected = expanded
                 break
+            if explicit:
+                raise DropAlertError(ErrorCode.CONFIGURATION_ERROR, f"config not found: {expanded}")
         data: dict[str, Any] = {}
         if selected is not None:
             try:
@@ -150,15 +153,13 @@ class Settings:
             "redroid_image": os.environ.get("DROP_ALERT_REDROID_IMAGE"),
             "max_concurrent_containers": os.environ.get("DROP_ALERT_MAX_CONTAINERS"),
         }
-        for key, value in overrides.items():
-            if value:
-                data[key] = int(value) if key == "max_concurrent_containers" else value
-        settings = cls.from_mapping(data)
-        settings.data_dir = _expand(os.environ.get("DROP_ALERT_DATA_DIR", settings.data_dir))
-        settings.log_dir = _expand(os.environ.get("DROP_ALERT_LOG_DIR", settings.log_dir))
-        if os.environ.get("DROP_ALERT_DB"):
-            settings.db_path = _expand(os.environ["DROP_ALERT_DB"])
-        return settings
+        try:
+            for key, value in overrides.items():
+                if value:
+                    data[key] = int(value) if key == "max_concurrent_containers" else value
+            return cls.from_mapping(data)
+        except (TypeError, ValueError) as exc:
+            raise DropAlertError(ErrorCode.CONFIGURATION_ERROR, "invalid configuration") from exc
 
     def ensure_directories(self) -> None:
         Path(self.data_dir).mkdir(parents=True, exist_ok=True)

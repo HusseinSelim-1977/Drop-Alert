@@ -26,11 +26,11 @@ class Event:
 
 class EventBus:
     def __init__(self, maxsize: int = 512, dedup_window: int = 256) -> None:
-        self._queue: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
+        self._queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=maxsize)
         self._handlers: dict[str, list[Handler]] = {}
         self._dedup_window = dedup_window
         self._recent: list[tuple[str, str]] = []
-        self._task: asyncio.Task | None = None
+        self._task: asyncio.Task[None] | None = None
         self._running = False
 
     def subscribe(self, name: str, handler: Handler) -> Callable[[], None]:
@@ -44,6 +44,8 @@ class EventBus:
         return unsubscribe
 
     def _duplicate(self, event: Event) -> bool:
+        if self._dedup_window <= 0:
+            return False
         key = (event.name, repr(sorted(event.payload.items())))
         if key in self._recent:
             return True

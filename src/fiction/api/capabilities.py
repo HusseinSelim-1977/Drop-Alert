@@ -9,5 +9,11 @@ def list_capabilities(driver: Driver) -> list[str]:
 
 
 def has_capability(driver: Driver, capability: DriverCapability | str) -> bool:
-    cap = DriverCapability(capability) if isinstance(capability, str) else capability
+    if isinstance(capability, str):
+        try:
+            cap = DriverCapability(capability)
+        except ValueError:
+            return False
+    else:
+        cap = capability
     return driver.supports(cap)

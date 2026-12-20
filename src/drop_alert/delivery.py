@@ -128,15 +128,21 @@ class DeliveryEngine:
             return result
 
         async with self._lock(app.app_id):
-            if not self.store.claim_order(order_id):
-                self.store.audit("system", "delivery_duplicate", "ignored", order_id)
-                return None
             state = self.store.app_state(app.app_id) or {}
             if state.get("paused") or not state.get("healthy", True):
-                result = DeliveryResult.needs_human(ErrorCode.APP_UNHEALTHY, "application paused")
+                if not self.store.claim_order(order_id):
+                    self.store.audit("system", "delivery_duplicate", "ignored", order_id)
+                    return None
+                result = DeliveryResult.needs_review(
+                    ErrorCode.APP_UNHEALTHY, "application paused or unhealthy; manual review required"
+                )
+                self._terminal(order, app.app_id, result)
                 self.store.finish_order(order_id, result)
                 await self.alerts.transaction(order, result, app.name)
                 return result
+            if not self.store.claim_order(order_id):
+                self.store.audit("system", "delivery_duplicate", "ignored", order_id)
+                return None
             self._last_activity[app.app_id] = time.monotonic()
             result = await self._with_timeout(order, app)
             self._terminal(order, app.app_id, result)
@@ -151,10 +157,11 @@ class DeliveryEngine:
                 self._execute(order, app), timeout=self.timeout_seconds
             )
         except asyncio.TimeoutError:
-            automation = self._active.get(order.order_id)
-            if automation is not None and hasattr(automation, "cancel"):
+            automation = self._active.pop(order.order_id, None)
+            cancel_fn = getattr(automation, "cancel", None)
+            if callable(cancel_fn):
                 with contextlib.suppress(Exception):
-                    automation.cancel()
+                    cancel_fn()
             await self._safe_reset(app)
             return DeliveryResult.needs_review(
                 ErrorCode.DELIVERY_TIMEOUT,
@@ -211,6 +218,13 @@ class DeliveryEngine:
             # Keep the live automation instance so the human answer can continue
             # the exact same transaction rather than starting a second one.
             raise
+        except asyncio.CancelledError:
+            self._active.pop(order.order_id, None)
+            cancel_fn = getattr(automation, "cancel", None)
+            if callable(cancel_fn):
+                with contextlib.suppress(Exception):
+                    cancel_fn()
+            raise
         except BaseException:
             self._active.pop(order.order_id, None)
             raise
@@ -229,13 +243,19 @@ class DeliveryEngine:
     async def _needs_human(
         self, order: Order, app: AppSpec, exc: ChallengeRequired
     ) -> DeliveryResult:
+        automation = self._active.get(order.order_id)
+        if automation is None:
+            return DeliveryResult.needs_review(
+                exc.request.code,
+                "Challenge raised but delivery context was lost; manual review required.",
+            )
         request = exc.request
         expires = time.time() + self.challenge_timeout_seconds
         challenge_id = self.store.create_challenge(
             order.order_id, app.app_id, request.kind, request.prompt, expires
         )
         self._emit("ChallengeRequired", order.order_id, app.app_id)
-        self._active[order.order_id] = self._active.get(order.order_id) or self.automation_factory(app)
+        self._active[order.order_id] = automation
         result = DeliveryResult.needs_human(
             request.code, f"Security challenge #{challenge_id}: {request.prompt}"
         )
@@ -264,6 +284,9 @@ class DeliveryEngine:
         order_row = self.store.get_order(row["order_id"])
         if not order_row:
             raise ValueError("unknown order")
+        app = self.apps.get(order_row["application_id"])
+        if app is None:
+            raise ValueError("unknown application")
         if not self.store.answer_challenge(challenge_id, telegram_id):
             raise ValueError("challenge expired or already answered")
         order = Order(
@@ -273,15 +296,17 @@ class DeliveryEngine:
             token_amount=int(order_row["token_amount"]),
             confirmed=bool(order_row["confirmed"]),
         )
-        app = self.apps[order.application_id]
         async with self._lock(app.app_id):
+            self._last_activity[app.app_id] = time.monotonic()
             automation = self._active.get(order.order_id)
             if automation is None:
-                result = DeliveryResult.needs_human(
+                result = DeliveryResult.needs_review(
                     ErrorCode.HUMAN_CHALLENGE_FAILED,
-                    "delivery context was lost; human review needed",
+                    "delivery context was lost; manual review required",
                 )
+                self._terminal(order, app.app_id, result)
                 self.store.finish_order(order.order_id, result)
+                self.store.audit(str(telegram_id), "challenge_submit", result.status.value, order.order_id)
                 await self.alerts.transaction(order, result, app.name)
                 return result
             try:
@@ -290,6 +315,11 @@ class DeliveryEngine:
                     timeout=self.timeout_seconds,
                 )
             except asyncio.TimeoutError:
+                cancel_fn = getattr(automation, "cancel", None)
+                if callable(cancel_fn):
+                    with contextlib.suppress(Exception):
+                        cancel_fn()
+                await self._safe_reset(app)
                 result = DeliveryResult.unknown(
                     ErrorCode.DELIVERY_TIMEOUT, "Challenge continuation timed out; review needed."
                 )
@@ -301,14 +331,24 @@ class DeliveryEngine:
                 result = DeliveryResult.failed(ErrorCode.APPLICATION_UI_CHANGED, exc.detail)
             except AutomationError as exc:
                 result = DeliveryResult.failed(exc.code, exc.detail)
+            except Exception as exc:  # noqa: BLE001
+                LOG.exception("challenge submission failed unexpectedly")
+                await self._safe_reset(app)
+                result = DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, str(exc)[:300])
             finally:
                 answer = ""  # noqa: F841 - drop the plaintext immediately
             if result.status == DeliveryStatus.UNKNOWN:
-                result = DeliveryResult.needs_review(result.error_code or ErrorCode.DELIVERY_UNKNOWN)
+                result = DeliveryResult.needs_review(
+                    result.error_code or ErrorCode.DELIVERY_UNKNOWN, result.detail
+                )
+            elif result.status == DeliveryStatus.FAILED:
+                await self._safe_reset(app)
+            self._terminal(order, app.app_id, result)
             self.store.finish_order(order.order_id, result)
             self._active.pop(order.order_id, None)
             await self.alerts.transaction(order, result, app.name)
             self.store.audit(str(telegram_id), "challenge_submit", result.status.value, order.order_id)
+            self._last_activity[app.app_id] = time.monotonic()
             return result
 
     async def expire_challenges(self) -> None:
@@ -327,11 +367,20 @@ class DeliveryEngine:
                 result = DeliveryResult.needs_review(
                     code, "The security challenge expired; automatic retry is blocked."
                 )
+                order = Order(
+                    order_id=order_row["order_id"],
+                    application_id=order_row["application_id"],
+                    buyer_user_id=order_row["buyer_user_id"],
+                    token_amount=int(order_row["token_amount"]),
+                    confirmed=bool(order_row["confirmed"]),
+                )
+                self._terminal(order, order.application_id, result)
                 self.store.finish_order(order_id, result)
                 self._active.pop(order_id, None)
                 app = self.apps.get(order_row["application_id"])
                 if app is not None:
-                    await self._safe_reset(app)
+                    async with self._lock(app.app_id):
+                        await self._safe_reset(app)
             await self.alerts.system(
                 f"⌛ Security challenge #{row['id']} expired for order {order_id}.",
                 "challenge_expired",
@@ -358,6 +407,8 @@ class DeliveryEngine:
             if now - last >= idle:
                 app = self.apps.get(app_id)
                 if app is None:
+                    continue
+                if self._lock(app_id).locked():
                     continue
                 if any(
                     challenge["app_id"] == app_id

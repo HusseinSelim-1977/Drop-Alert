@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -47,8 +48,13 @@ class Scheduler:
         """Register ``fn`` to run every ``interval`` seconds."""
         if not isinstance(name, str) or not name:
             raise ValueError("job name must be a non-empty string")
-        if interval <= 0:
-            raise ValueError("interval must be greater than zero")
+        if (
+            not isinstance(interval, (int, float))
+            or isinstance(interval, bool)
+            or not math.isfinite(interval)
+            or interval <= 0
+        ):
+            raise ValueError("interval must be a finite number greater than zero")
         if not callable(fn):
             raise TypeError("fn must be callable")
         if name in self._jobs:
@@ -93,7 +99,7 @@ class Scheduler:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def _start_job(self, job: _Job) -> None:
-        if job.task is not None and not job.task.done():
+        if job.task is not None and not job.task.done() and not job.task.cancelling():
             return
         job.task = asyncio.create_task(self._run_job(job), name=f"fiction-scheduler:{job.name}")
 

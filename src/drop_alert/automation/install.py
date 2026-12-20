@@ -52,6 +52,25 @@ def normalize_digest(value: str) -> str:
     return re.sub(r"[^0-9a-f]", "", str(value).lower())
 
 
+def _version_tuple(value: str) -> tuple[int, ...]:
+    parts = [int(part) for part in re.findall(r"\d+", str(value))]
+    if not parts:
+        raise ValueError("no numeric version parts")
+    return tuple(parts)
+
+
+def _version_gte(version: str, minimum: str) -> bool:
+    try:
+        current = _version_tuple(version)
+        required = _version_tuple(minimum)
+    except ValueError:
+        return str(version) == str(minimum)
+    width = max(len(current), len(required))
+    current += (0,) * (width - len(current))
+    required += (0,) * (width - len(required))
+    return current >= required
+
+
 class AppInstaller:
     """Resolve a missing application to an installed one, deterministically."""
 
@@ -80,7 +99,8 @@ class AppInstaller:
     # -- presence / version ---------------------------------------------------
     def installed_version(self) -> Optional[str]:
         out = self.adb.shell("pm", "list", "packages", self.profile.package)
-        if "package:" + self.profile.package not in out:
+        marker = f"package:{self.profile.package}"
+        if not any(line.strip() == marker for line in out.splitlines()):
             return None
         dump = self.adb.shell("dumpsys", "package", self.profile.package)
         match = re.search(r"versionName=(\S+)", dump)
@@ -88,9 +108,14 @@ class AppInstaller:
 
     def _version_matches(self, version: str) -> bool:
         pinned = self.profile.version_name
-        if not pinned:
+        if pinned:
+            return version == pinned
+        minimum = self.profile.min_version
+        if not minimum:
             return True
-        return version == pinned
+        if version == "unknown":
+            return False
+        return _version_gte(version, minimum)
 
     # -- signing --------------------------------------------------------------
     def verify_signing(self) -> None:

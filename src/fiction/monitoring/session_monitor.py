@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import math
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -44,8 +45,10 @@ class SessionMonitor:
         clock: Callable[[], float] = time.monotonic,
         max_backoff: float = 60.0,
     ) -> None:
-        if poll_interval <= 0:
-            raise ValueError("poll_interval must be positive")
+        if not math.isfinite(poll_interval) or poll_interval <= 0:
+            raise ValueError("poll_interval must be a positive finite number")
+        if not math.isfinite(max_backoff):
+            raise ValueError("max_backoff must be finite")
 
         self.bus = bus
         self.session_id = session_id

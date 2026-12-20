@@ -45,7 +45,9 @@ class HttpOrderSource:
         if not app.poll_url:
             return []
         parsed = urllib.parse.urlsplit(app.poll_url)
-        if parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost"}:
+        if parsed.scheme not in {"http", "https"} or (
+            parsed.scheme != "https" and parsed.hostname not in {"127.0.0.1", "localhost"}
+        ):
             raise OrderFeedError(ErrorCode.ORDER_INVALID, "order URL must use HTTPS")
         query = urllib.parse.urlencode({"application_id": app.app_id})
         separator = "&" if "?" in app.poll_url else "?"

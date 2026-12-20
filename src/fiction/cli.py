@@ -74,8 +74,8 @@ async def _apps_async(limit: int) -> list[dict[str, Any]]:
     runtime = Runtime()
     await runtime.start()
     driver = LinuxDriver()
-    await driver.connect()
     try:
+        await driver.connect()
         apps = await driver.discover_applications()
         return [
             {
@@ -88,6 +88,7 @@ async def _apps_async(limit: int) -> list[dict[str, Any]]:
         ]
     finally:
         await driver.disconnect()
+        await runtime.stop()
 
 
 def cmd_apps(args: argparse.Namespace) -> int:
@@ -135,11 +136,13 @@ async def _monitor_async(app_id: str, cycles: int, interval: float) -> dict[str,
         poll_interval=interval,
     )
     await monitor.start()
-    for _ in range(cycles):
-        await monitor.check_once()
-    await monitor.stop()
-    await asyncio.sleep(0)
-    await runtime.stop()
+    try:
+        for _ in range(cycles):
+            await monitor.check_once()
+    finally:
+        await monitor.stop()
+        await asyncio.sleep(0)
+        await runtime.stop()
     return {
         "application": app_id,
         "final_state": SessionState(monitor.state).value,

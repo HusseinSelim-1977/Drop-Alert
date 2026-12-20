@@ -26,13 +26,15 @@ class AccessibilityNode:
         if not data or not isinstance(data, dict):
             return None
         return cls(
-            id=str(data.get("id", "")),
-            role=str(data.get("role", "")),
-            name=str(data.get("name", "")),
+            id="" if data.get("id") is None else str(data["id"]),
+            role="" if data.get("role") is None else str(data["role"]),
+            name="" if data.get("name") is None else str(data["name"]),
             children=tuple(
-                node for c in data.get("children", []) if (node := cls.from_dict(c)) is not None
+                node
+                for c in (data.get("children") or ())
+                if (node := cls.from_dict(c)) is not None
             ),
-            enabled=bool(data.get("enabled", True)),
+            enabled=True if data.get("enabled") is None else bool(data["enabled"]),
             bounds=tuple(data["bounds"]) if data.get("bounds") else None,
         )
 

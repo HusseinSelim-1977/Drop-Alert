@@ -4,6 +4,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Mapping
 
+from fiction.core.exceptions import UnsupportedCapability
 from fiction.models.applications import AccessibilityNode, ActionResult, Application, Element
 from fiction.platforms.base.capabilities import CapabilitySet, DriverCapability
 from fiction.platforms.base.driver import Driver
@@ -33,9 +34,11 @@ class WindowsDriver(Driver):
             DriverCapability.APPLICATION_DISCOVERY,
             DriverCapability.SESSION_STATE,
         }
-        if self._has_input_tool():
+        if self._accessibility is not None:
+            caps.add(DriverCapability.ACCESSIBILITY)
+        if self._input is not None and self._has_input_tool():
             caps.add(DriverCapability.INPUT)
-        if self._has_screen_tool():
+        if self._screen is not None and self._has_screen_tool():
             caps.add(DriverCapability.SCREEN_CAPTURE)
         return CapabilitySet(frozenset(caps))
 
@@ -80,34 +83,45 @@ class WindowsDriver(Driver):
             app = self._apps.get(app_id)
         if app is None:
             return False
-        # Launch via taskbar or direct executable
-        if app.executable:
-            cmd = [self._which("start"), app.executable] if self._which("start") else [app.executable]
-            try:
-                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # type: ignore
-            except OSError:
-                return False
+        if not app.executable:
+            return False
+        starter = self._which("start")
+        cmd = [starter, app.executable] if starter else [app.executable]
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            return False
         return True
 
     async def find_element(self, locator: dict) -> Element | None:
         self._require(DriverCapability.ACCESSIBILITY)
-        return self._accessibility.find(locator)  # type: ignore
+        if self._accessibility is None:
+            raise UnsupportedCapability(f"{self.id} accessibility backend not initialized")
+        return self._accessibility.find(locator)
 
     async def click(self, element: Element) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.click(element)  # type: ignore
+        if self._input is None:
+            raise UnsupportedCapability(f"{self.id} input backend not initialized")
+        return self._input.click(element)
 
     async def type_text(self, element: Element | None, text: str) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.type_text(element, text)  # type: ignore
+        if self._input is None:
+            raise UnsupportedCapability(f"{self.id} input backend not initialized")
+        return self._input.type_text(element, text)
 
     async def scroll(self, amount: int) -> ActionResult:
         self._require(DriverCapability.INPUT)
-        return self._input.scroll(amount)  # type: ignore
+        if self._input is None:
+            raise UnsupportedCapability(f"{self.id} input backend not initialized")
+        return self._input.scroll(amount)
 
     async def inspect_accessibility_tree(self) -> AccessibilityNode | None:
         self._require(DriverCapability.ACCESSIBILITY)
-        return self._accessibility.tree()  # type: ignore
+        if self._accessibility is None:
+            raise UnsupportedCapability(f"{self.id} accessibility backend not initialized")
+        return self._accessibility.tree()
 
     async def get_session_state(self, app_id: str) -> str:
         self._require(DriverCapability.SESSION_STATE)
@@ -117,8 +131,10 @@ class WindowsDriver(Driver):
             app = self._apps.get(app_id)
         if app is None:
             return "unknown"
-        return "running" if app.is_visible else "minimized"  # type: ignore[attr-defined]
+        return "running" if app.running else "not-running"
 
     async def inspect_screen(self) -> dict:
         self._require(DriverCapability.SCREEN_CAPTURE)
-        return self._screen.capture()  # type: ignore
+        if self._screen is None:
+            raise UnsupportedCapability(f"{self.id} screen backend not initialized")
+        return self._screen.capture()

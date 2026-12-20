@@ -26,9 +26,15 @@ CommandRunner = Callable[[Sequence[str], int], tuple[int, str, str]]
 def local_command_runner(argv: Sequence[str], timeout: int = 60) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(
-            list(argv), capture_output=True, text=True, timeout=timeout, check=False
+            list(argv),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
         )
-        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+        return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return 127, "", str(exc)
 
@@ -50,17 +56,6 @@ def assert_headless(runner: PreflightChecker | None = None) -> None:
         raise DisplayForbidden(result.detail)
     if not desktop.ok:
         raise DisplayForbidden(desktop.detail)
-
-
-def _version_tuple(text: str) -> tuple[int, ...]:
-    parts: list[int] = []
-    for piece in text.replace("-", ".").split("."):
-        digits = "".join(c for c in piece if c.isdigit())
-        if digits:
-            parts.append(int(digits))
-        if len(parts) == 3:
-            break
-    return tuple(parts)
 
 
 class RedroidManager:
@@ -110,6 +105,8 @@ class RedroidManager:
         component.
         """
         safe = "".join(c if (c.isalnum() or c in "-_.") else "-" for c in app_id)
+        if safe in {"", ".", ".."}:
+            raise ValueError("app_id must not be empty or '.'/'..'")
         return self.state_dir / safe
 
     def build_run_command(self, app: AppSpec) -> list[str]:
@@ -247,7 +244,9 @@ class RedroidManager:
                 )
                 if code == 0 and out.strip() == "1":
                     return True
-            time.sleep(2.0)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(2.0, remaining))
         return False
 
     def health(self, app: AppSpec) -> dict[str, object]:
@@ -258,7 +257,8 @@ class RedroidManager:
         state: dict[str, object] = {"running": False}
         if code == 0:
             try:
-                state = json.loads(out)
+                parsed = json.loads(out)
+                state = parsed if isinstance(parsed, dict) else {"running": False, "raw": out}
             except ValueError:
                 state = {"running": False, "raw": out}
         state["booted"] = False
@@ -307,5 +307,5 @@ class RedroidManager:
         return [line.strip() for line in out.splitlines() if line.strip()] if code == 0 else []
 
     def reset_nonpersistent(self, app: AppSpec) -> None:
-        """Recreate the container while preserving the per-app host data dir."""
+        """Remove the container while preserving the per-app host data dir."""
         self.stop(app, remove=True)

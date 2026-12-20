@@ -11,7 +11,9 @@ class HealthMonitor:
     """
 
     def __init__(self, components: dict[str, bool] | None = None) -> None:
-        self._components: dict[str, bool] = dict(components or {})
+        self._components: dict[str, bool] = {}
+        for name, healthy in (components or {}).items():
+            self.set(name, healthy)
 
     def set(self, name: str, healthy: bool) -> None:  # noqa: A003 - public API
         """Record the current health of ``name``."""

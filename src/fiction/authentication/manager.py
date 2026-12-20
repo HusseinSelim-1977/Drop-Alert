@@ -36,7 +36,7 @@ class AuthenticationManager:
         resolver: Callable[[Challenge], Awaitable[bool] | bool] | None = None,
         timeout: float = 300.0,
     ) -> None:
-        if timeout <= 0:
+        if not (timeout > 0):
             raise ValueError("timeout must be positive")
         self.bus = bus
         self.resolver = resolver
@@ -55,7 +55,10 @@ class AuthenticationManager:
         """
 
         if isinstance(challenge, str):
-            challenge = Challenge(kind=challenge)
+            kind = challenge.strip()
+            if not kind:
+                raise WorkflowError("challenge kind must not be empty")
+            challenge = Challenge(kind=kind)
         if not isinstance(challenge, Challenge):
             raise WorkflowError("challenge must be a Challenge or a challenge kind")
 

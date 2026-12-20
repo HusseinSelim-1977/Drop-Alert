@@ -71,10 +71,7 @@ class LoginService:
             return "Login succeeded." if ok else "Login could not be confirmed."
         except ChallengeRequired:
             self.store.set_setting("session:" + app_id, "needs_human")
-            return (
-                "Login needs a security challenge. Use the Security menu or complete it "
-                "through the delivery flow."
-            )
+            return "Login needs a security challenge; manual completion is required (login-challenge reply is not wired yet)."
         except Exception as exc:  # noqa: BLE001
             self.store.set_setting("session:" + app_id, "login_failed")
             LOG.warning("login failed for %s: %s", app_id, exc)

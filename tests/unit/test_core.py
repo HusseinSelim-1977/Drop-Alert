@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
@@ -209,7 +212,7 @@ def test_scheduler_tick_with_fake_sleep() -> None:
         scheduler.every("tick", 0.05, tick)
         scheduler.start()
 
-        async def wait_for(predicate: object) -> None:
+        async def wait_for(predicate: Callable[[], bool]) -> None:
             for _ in range(1000):
                 if predicate():
                     return
@@ -217,9 +220,15 @@ def test_scheduler_tick_with_fake_sleep() -> None:
             raise AssertionError("condition was not reached")
 
         for expected in (1, 2, 3):
-            await wait_for(lambda expected=expected: len(delays) >= expected)
+            def _delays_ready(target: int = expected) -> bool:
+                return len(delays) >= target
+
+            def _ticks_ready(target: int = expected) -> bool:
+                return len(ticks) >= target
+
+            await wait_for(_delays_ready)
             gate.set()
-            await wait_for(lambda expected=expected: len(ticks) >= expected)
+            await wait_for(_ticks_ready)
             assert len(ticks) == expected
 
         await scheduler.join()
@@ -287,7 +296,7 @@ def test_config_yaml_subset(tmp_path: Path) -> None:
     assert config.security["ratio"] == 0.25
 
 
-def test_config_env_override(tmp_path: Path, monkeypatch: object) -> None:
+def test_config_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "config.yaml"
     path.write_text(
         """

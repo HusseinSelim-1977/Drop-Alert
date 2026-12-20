@@ -34,7 +34,9 @@ def _parse_desktop_file(path: Path) -> dict[str, str] | None:
         key, value = line.split("=", 1)
         key = key.strip()
         if "[" in key:
-            key = key.split("[", 1)[0]
+            base_key = key.split("[", 1)[0]
+            data.setdefault(base_key, value.strip())
+            continue
         data[key] = value.strip()
     if not data:
         return None
@@ -97,6 +99,8 @@ def discover_applications(
     proc_root: str | os.PathLike[str] = "/proc",
     limit: int = 500,
 ) -> tuple[Application, ...]:
+    if limit <= 0:
+        return ()
     search_dirs = tuple(dirs) if dirs is not None else DEFAULT_DESKTOP_DIRS
     apps: list[Application] = []
     seen: set[str] = set()

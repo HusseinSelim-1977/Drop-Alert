@@ -47,10 +47,9 @@ def cold_import_ms() -> float:
 async def lifecycle_and_events() -> dict[str, float]:
     sys.path.insert(0, str(ROOT / "src"))
     from fiction.core.events import Event
-
     from fiction.core.runtime import Runtime
 
-    runtime = Runtime()
+    runtime = Runtime({"runtime": {"event_queue_size": 4096}})
     start = time.perf_counter()
     await runtime.start()
     startup_ms = (time.perf_counter() - start) * 1000
@@ -81,7 +80,6 @@ async def lifecycle_and_events() -> dict[str, float]:
 
 
 def main() -> int:
-    asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
     report = {
         "python": sys.version.split()[0],
         "cold_import_ms": cold_import_ms(),

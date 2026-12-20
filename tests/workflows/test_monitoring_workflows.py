@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import fields
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -305,7 +307,7 @@ def test_session_recovery_workflow_active_path() -> None:
                 context["outcome"] = "ACTIVE"
             return True
 
-        handlers = {
+        handlers: dict[str, Callable[[Step, dict[str, Any]], Awaitable[bool]]] = {
             action: handler
             for action in {
                 "check_session",

@@ -257,17 +257,17 @@ def test_no_double_delivery_after_restart(tmp_path):
     reopened = Store(path)
     reopened.upsert_app(APP)
     fresh_containers = Containers()
-    factory_calls: list[Order] = []
+    factory_calls: list[AppSpec] = []
 
     def factory(app: AppSpec):
-        factory_calls.append(app)  # type: ignore[arg-type]
+        factory_calls.append(app)
         return Automation(DeliveryResult.delivered())
 
     restarted = DeliveryEngine(
         reopened,
         fresh_containers,
         AlertService(reopened, Notifier()),
-        factory,  # type: ignore[arg-type]
+        factory,
         {"demo": APP},
         timeout_seconds=1.0,
     )

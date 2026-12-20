@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -36,6 +37,17 @@ _MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+_COMPILED_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (
+        kind,
+        re.compile(
+            "|".join(rf"(?<![a-z0-9]){re.escape(marker)}(?![a-z0-9])" for marker in markers)
+        ),
+    )
+    for kind, markers in _MARKERS
+)
+
+
 def detect_challenge(text: str = "", url: str = "") -> Challenge | None:
     """Return the challenge present in ``text`` / ``url``, if any.
 
@@ -47,8 +59,8 @@ def detect_challenge(text: str = "", url: str = "") -> Challenge | None:
     if not haystack.strip():
         return None
 
-    for kind, markers in _MARKERS:
-        if any(marker in haystack for marker in markers):
+    for kind, pattern in _COMPILED_MARKERS:
+        if pattern.search(haystack) is not None:
             return Challenge(kind=kind)
     return None
 

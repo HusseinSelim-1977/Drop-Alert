@@ -164,7 +164,7 @@ class PreflightChecker:
             data_text = "\n".join(line for line in lines if line not in headers)
             detected = bool(
                 re.search(
-                    r"(?i)\b(nvidia|/dev/dri|/dev/fb|drm|vga|gpu|graphics|display controller)\b",
+                    r"(?i)(?:\b(?:nvidia|drm|vga|gpu|graphics|display controller)\b|/dev/dri|/dev/fb)",
                     data_text,
                 )
             )

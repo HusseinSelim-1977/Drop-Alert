@@ -163,7 +163,7 @@ def test_preflight_rejection_is_one_sentence() -> None:
             return 0, "DRM\n0x030000\n", ""
         return 0, "", ""
 
-    lines = []
+    lines: list[str] = []
     with pytest.raises(PreflightError) as caught:
         commands.run_preflight(fake_runner, echo=lines.append)
 
@@ -196,7 +196,7 @@ def test_host_key_pinning_first_use_saves_and_reuses(tmp_path: Path, monkeypatch
         "drop_alert.deploy.ssh.fingerprints",
         lambda text: ["ssh-ed25519 SHA256:abcdefghijklmnopqrstuvwxzy0123456789ABCDEFG"],
     )
-    out = []
+    out: list[str] = []
     result = ensure_host_key(
         profile,
         accept=False,
@@ -449,11 +449,11 @@ def test_deploy_order_clears_password_and_writes_secrets_after_account(
         commands, "run_preflight", lambda runner, echo: events.append(("preflight", None))
     )
     monkeypatch.setattr(commands.bundle_mod, "build_bundle", lambda **kwargs: FakeBundle())
-    monkeypatch.setattr(
-        commands,
-        "ensure_release",
-        lambda prof, bundle, runner, echo: events.append(("release", None)) or ("release", True),
-    )
+    def fake_ensure_release(prof, bundle, runner, echo):
+        events.append(("release", None))
+        return ("release", True)
+
+    monkeypatch.setattr(commands, "ensure_release", fake_ensure_release)
     monkeypatch.setattr(
         commands,
         "prompt_secrets",

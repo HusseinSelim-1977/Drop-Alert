@@ -36,7 +36,7 @@ class LinuxDriver(Driver):
         self._proc_root = proc_root
         self._connected = False
         self._apps: dict[str, Application] = {}
-        self._accessibility = LinuxAccessibilityBackend(env=env)
+        self._accessibility = LinuxAccessibilityBackend(env=env, which=which)
         self._input = LinuxInputBackend(env=env, which=which)
         self._screen = LinuxScreenBackend(env=env, which=which)
         self.capabilities = self._compute_capabilities()

@@ -67,7 +67,7 @@ def detect_accessibility(
 ) -> dict[str, object]:
     e = _env_map(env)
     bus_address = e.get("AT_SPI_BUS_ADDRESS", "").strip()
-    resolved_uid = os.getuid() if uid is None else uid
+    resolved_uid = getattr(os, "getuid", lambda: 0)() if uid is None else uid
     socket_path = Path(run_user_base) / str(resolved_uid) / "at-spi" / "bus_0"
     socket_present = socket_path.exists()
     available = bool(bus_address) or socket_present

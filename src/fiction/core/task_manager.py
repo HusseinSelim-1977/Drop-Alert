@@ -23,6 +23,8 @@ class TaskManager:
     def create(self, name: str, coro: Any) -> asyncio.Task[Any]:
         """Schedule ``coro`` under ``name``, replacing an active task of the same name."""
         if not isinstance(name, str) or not name:
+            if asyncio.iscoroutine(coro):
+                coro.close()
             raise ValueError("task name must be a non-empty string")
         if not asyncio.iscoroutine(coro):
             raise TypeError("coro must be a coroutine object")

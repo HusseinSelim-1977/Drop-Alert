@@ -110,7 +110,7 @@ if [ "$ID" = "debian" ]; then
 fi
 
 if ! modprobe binder_linux 2>/dev/null; then
-    echo "Bundle checksum verification failed due to missing binder_linux import; paths are normalized now." >&2
+    echo "WARNING: could not load binder_linux kernel module." >&2
 fi
 if grep -qw binderfs /proc/filesystems 2>/dev/null; then
     mkdir -p /dev/binderfs
@@ -249,7 +249,7 @@ def collect_files(
     return files
 
 
-def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes) -> None:
+def _add_bytes(archive: tarfile.TarFile, name: str, data: bytes | str) -> None:
     payload = data.encode("utf-8") if isinstance(data, str) else data
     info = tarfile.TarInfo(name)
     info.size = len(payload)

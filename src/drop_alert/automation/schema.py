@@ -92,9 +92,10 @@ def _check_flow(flow: Any, where: str) -> None:
     for index, step in enumerate(flow):
         if not isinstance(step, Mapping):
             raise ProfileValidationError(f"{where}[{index}] must be an object")
+        action = str(step.get("action", "tap"))
         keys = set(step)
         has_inline_selector = "selector" in keys or "selectors" in keys
-        if not has_inline_selector and not (keys & SELECTOR_KEYS):
+        if action != "back" and not has_inline_selector and not (keys & SELECTOR_KEYS):
             if keys & COORDINATE_KEYS:
                 raise ProfileValidationError(
                     f"{where}[{index}] is coordinate-only; use a selector"
@@ -104,7 +105,7 @@ def _check_flow(flow: Any, where: str) -> None:
             _check_selector(step["selector"], f"{where}[{index}].selector")
         if "selectors" in step:
             _check_steps(step["selectors"], f"{where}[{index}].selectors")
-        if step.get("secret") is True:
+        if step.get("secret"):
             value = step.get("value")
             if value is not None and str(value) not in PLACEHOLDERS:
                 raise ProfileValidationError(
@@ -118,7 +119,8 @@ def validate_profile(data: Mapping[str, Any]) -> None:
     if not isinstance(data, Mapping):
         raise ProfileValidationError("profile root must be an object")
 
-    if not data.get("package"):
+    package = data.get("package")
+    if not isinstance(package, str) or not package.strip():
         raise ProfileValidationError("package is required")
     if data.get("tos_acknowledged") is not DEFAULT_TOS_TRUE:
         raise ProfileValidationError(
@@ -157,9 +159,27 @@ def validate_profile(data: Mapping[str, Any]) -> None:
             f"send_flow must have exactly one point_of_no_return step (found {len(points)})"
         )
 
+    known_dialogs = data.get("known_dialogs")
+    if known_dialogs:
+        _check_steps(known_dialogs, "known_dialogs")
+
+    logged_in_check = data.get("logged_in_check")
+    if logged_in_check:
+        if isinstance(logged_in_check, Mapping):
+            _check_selector(logged_in_check, "logged_in_check")
+        else:
+            _check_steps(logged_in_check, "logged_in_check")
+
     balance_selector = data.get("balance_selector")
     balance_parser = data.get("balance_parser")
     history_check = data.get("history_check")
+    success_check = data.get("success_check")
+    if balance_selector is not None:
+        _check_selector(balance_selector, "balance_selector")
+    if history_check is not None:
+        _check_selector(history_check, "history_check")
+    if success_check is not None:
+        _check_selector(success_check, "success_check")
     has_balance = bool(balance_selector) and bool(balance_parser)
     if not (has_balance or history_check):
         raise ProfileValidationError(
@@ -176,7 +196,14 @@ def validate_profile(data: Mapping[str, Any]) -> None:
 
     minimum = data.get("min_amount")
     maximum = data.get("max_amount")
-    if not isinstance(minimum, int) or not isinstance(maximum, int) or minimum <= 0 or maximum <= 0:
+    if (
+        isinstance(minimum, bool)
+        or isinstance(maximum, bool)
+        or not isinstance(minimum, int)
+        or not isinstance(maximum, int)
+        or minimum <= 0
+        or maximum <= 0
+    ):
         raise ProfileValidationError("min_amount and max_amount must be positive integers")
     if minimum > maximum:
         raise ProfileValidationError("min_amount must not exceed max_amount")

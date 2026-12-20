@@ -245,7 +245,7 @@ def build_ssh_argv(
         argv.extend(["-o", "BatchMode=yes"])
     if profile.key_path:
         argv.extend(["-i", profile.key_path, "-o", "IdentitiesOnly=yes"])
-    argv.append(profile.host)
+    argv.extend(["--", profile.host])
     if command is not None:
         argv.append(command)
     return argv
@@ -279,7 +279,12 @@ def build_scp_argv(
         argv.extend(["-o", "BatchMode=yes"])
     if profile.key_path:
         argv.extend(["-i", profile.key_path, "-o", "IdentitiesOnly=yes"])
-    argv.extend([expand(local_path), f"{profile.user}@{profile.host}:{remote_path}"])
+    scp_host = (
+        f"[{profile.host}]"
+        if ":" in profile.host and not profile.host.startswith("[")
+        else profile.host
+    )
+    argv.extend(["--", expand(local_path), f"{profile.user}@{scp_host}:{remote_path}"])
     return argv
 
 
@@ -295,6 +300,8 @@ def _run(
             argv,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             input=input_text,
             env=env,
@@ -484,7 +491,7 @@ def read_password_stdin(stream: Optional[TextIO] = None) -> str:
     line = source.readline()
     if not line:
         raise DeployError("No password was provided on stdin.")
-    password = line.rstrip("\n")
+    password = line.rstrip("\r\n")
     if not password:
         raise DeployError("The password provided on stdin was empty.")
     return password

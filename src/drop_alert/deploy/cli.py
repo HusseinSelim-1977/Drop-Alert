@@ -94,6 +94,11 @@ def _deploy(args) -> int:
         user=user,
         key_path=key,
         known_hosts=known_hosts,
+        app_dir=existing.app_dir if existing is not None else DeployProfile.app_dir,
+        data_dir=existing.data_dir if existing is not None else DeployProfile.data_dir,
+        log_dir=existing.log_dir if existing is not None else DeployProfile.log_dir,
+        env_file=existing.env_file if existing is not None else DeployProfile.env_file,
+        fingerprint=existing.fingerprint if existing is not None else "",
     )
     password = read_password_stdin() if args.password_stdin else None
     return commands.deploy(

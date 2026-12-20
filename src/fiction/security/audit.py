@@ -61,7 +61,13 @@ class AuditLog:
         try:
             if self._file is not None:
                 self._file.write(
-                    json.dumps(entry, separators=(",", ":"), sort_keys=True) + "\n"
+                    json.dumps(
+                        entry,
+                        separators=(",", ":"),
+                        sort_keys=True,
+                        default=lambda obj: Redaction.redact(str(obj)),
+                    )
+                    + "\n"
                 )
                 self._file.flush()
             else:
@@ -92,3 +98,12 @@ class AuditLog:
         if self._file is not None:
             self._file.close()
             self._file = None
+
+    def __enter__(self) -> AuditLog:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()

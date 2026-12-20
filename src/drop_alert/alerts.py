@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from typing import Any
@@ -32,7 +33,10 @@ def transaction_text(
     application_name: str,
     timestamp: float | None = None,
 ) -> str:
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(timestamp or time.time()))
+    stamp = time.strftime(
+        "%Y-%m-%d %H:%M:%S UTC",
+        time.gmtime(time.time() if timestamp is None else timestamp),
+    )
     if result.status == DeliveryStatus.DELIVERED:
         return _simple(
             "\n".join(
@@ -109,7 +113,7 @@ class AlertService:
         sent = 0
         for row in self.store.pending_alerts(limit):
             try:
-                payload = __import__("json").loads(row["payload"])
+                payload = json.loads(row["payload"])
                 kind = str(payload.get("kind", ""))
                 raw = str(payload.get("text", ""))
                 text = _simple(raw if kind == "transaction" else redact(raw))

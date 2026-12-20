@@ -52,12 +52,17 @@ class PluginManager:
         self.config = config or {}
         self.drivers: Registry[Driver] = drivers if drivers is not None else Registry()
         self._records: dict[str, PluginRecord] = {}
+        self._activation_order: list[str] = []
 
     def register(self, plugin: Plugin) -> PluginManifest:
         """Validate and record a plugin without running it."""
+        if not isinstance(plugin, Plugin):
+            raise PluginError(f"object {plugin!r} is not a Plugin")
         manifest = plugin.manifest
         if manifest is None:
             raise PluginError(f"plugin {plugin.__class__.__name__!r} has no manifest")
+        if not isinstance(manifest, PluginManifest):
+            raise PluginError(f"plugin {plugin.__class__.__name__!r} has invalid manifest")
         if manifest.id in self._records:
             raise PluginError(f"plugin already registered: {manifest.id!r}")
         if not manifest.supports_platform(self.platform):
@@ -68,7 +73,7 @@ class PluginManager:
         return manifest
 
     def _context(self) -> PluginContext:
-        return PluginContext(drivers=self.drivers, config=self.config)
+        return PluginContext(drivers=self.drivers, config=dict(self.config))
 
     async def activate(self, plugin_id: str) -> bool:
         """Initialize one plugin. Failures are recorded, never raised."""
@@ -76,11 +81,22 @@ class PluginManager:
         if record.state is PluginState.ACTIVE:
             return True
         try:
+            manifest = record.plugin.manifest
+            if manifest is None:
+                raise PluginError(f"plugin {plugin_id!r} has no manifest")
+            for dep in manifest.dependencies:
+                dep_record = self._records.get(dep)
+                if dep_record is None or dep_record.state is not PluginState.ACTIVE:
+                    raise PluginError(
+                        f"plugin {plugin_id!r} requires active dependency {dep!r}"
+                    )
             await record.plugin.initialize(self._context())
             driver = record.plugin.driver
             if driver is not None:
-                manifest = record.plugin.manifest
-                assert manifest is not None
+                if not isinstance(driver, Driver):
+                    raise PluginError(
+                        f"plugin {plugin_id!r} exposed invalid driver: {driver!r}"
+                    )
                 declared = manifest.capabilities
                 actual = driver.capabilities.items
                 if actual != declared:
@@ -98,6 +114,8 @@ class PluginManager:
             return False
         record.state = PluginState.ACTIVE
         record.error = ""
+        if plugin_id not in self._activation_order:
+            self._activation_order.append(plugin_id)
         LOGGER.info("plugin %s activated", plugin_id)
         return True
 
@@ -111,17 +129,26 @@ class PluginManager:
             return False
         if record.plugin.in_use and not force:
             raise PluginError(f"plugin {plugin_id!r} is in use; deactivate with force=True")
-        await record.plugin.shutdown()
-        if plugin_id in self.drivers:
-            self.drivers.unregister(plugin_id)
-        record.state = PluginState.STOPPED
+        try:
+            await record.plugin.shutdown()
+        finally:
+            if plugin_id in self.drivers:
+                self.drivers.unregister(plugin_id)
+            record.state = PluginState.STOPPED
+            if plugin_id in self._activation_order:
+                self._activation_order.remove(plugin_id)
         return True
 
-    async def shutdown(self) -> None:
+    async def shutdown(self, force: bool = False) -> None:
         """Stop every active plugin in reverse activation order."""
+        order = list(reversed(self._activation_order))
+        seen = set(order)
         for plugin_id in reversed(list(self._records)):
+            if plugin_id not in seen:
+                order.append(plugin_id)
+        for plugin_id in order:
             try:
-                await self.deactivate(plugin_id)
+                await self.deactivate(plugin_id, force=force)
             except Exception as exc:  # isolation boundary: keep stopping the rest
                 LOGGER.warning("plugin %s failed to stop: %s", plugin_id, exc)
 
@@ -148,13 +175,39 @@ class PluginManager:
     async def load_discovered(self, result: DiscoveryResult) -> LoadReport:
         """Register and activate a discovery result, isolating bad plugins."""
         report = LoadReport(errors=list(result.errors))
+        registered: list[PluginManifest] = []
         for plugin in result.plugins:
             try:
                 manifest = self.register(plugin)
             except PluginError as exc:
-                report.failed[plugin.manifest.id if plugin.manifest else "unknown"] = str(exc)
+                raw_manifest = getattr(plugin, "manifest", None)
+                plugin_id = raw_manifest.id if isinstance(raw_manifest, PluginManifest) else "unknown"
+                report.failed[plugin_id] = str(exc)
                 continue
-            plugin_id = manifest.id
+            registered.append(manifest)
+
+        # Activate in dependency order while preserving discovery order for peers.
+        pending = list(registered)
+        ordered: list[str] = []
+        satisfied = {
+            pid for pid, rec in self._records.items() if rec.state is PluginState.ACTIVE
+        }
+        while pending:
+            progressed = False
+            remaining: list[PluginManifest] = []
+            for manifest in pending:
+                if all(dep in satisfied for dep in manifest.dependencies):
+                    ordered.append(manifest.id)
+                    satisfied.add(manifest.id)
+                    progressed = True
+                else:
+                    remaining.append(manifest)
+            if not progressed:
+                ordered.extend(m.id for m in remaining)
+                break
+            pending = remaining
+
+        for plugin_id in ordered:
             if await self.activate(plugin_id):
                 report.activated.append(plugin_id)
             else:

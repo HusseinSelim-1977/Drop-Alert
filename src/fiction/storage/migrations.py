@@ -61,7 +61,7 @@ def _ensure_schema_version_table(conn: sqlite3.Connection) -> None:
 
 def _get_version(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-    if row is None:
+    if row is None or row[0] is None:
         return 0
     return int(row[0])
 

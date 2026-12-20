@@ -7,6 +7,7 @@ outbound Telegram long polling and outbound order polling.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
@@ -150,7 +151,7 @@ class DropAlertService:
         for app_id in self._delivery_queues:
             task = asyncio.create_task(self._delivery_worker(app_id), name=f"delivery-{app_id}")
             self._workers.add(task)
-        self._requeue_pending()
+        await self._requeue_pending()
         self._spawn(self._poll_orders, "order-poll")
         self._spawn(self._flush_alerts, "alert-flush")
         self._spawn(self._housekeeping, "housekeeping")
@@ -163,7 +164,7 @@ class DropAlertService:
         await stop_event.wait()
         await self.stop()
 
-    def _requeue_pending(self) -> None:
+    async def _requeue_pending(self) -> None:
         """Requeue orders that were persisted but never claimed before a restart.
 
         PROCESSING orders are handled by ``recover_interrupted`` and become
@@ -176,8 +177,8 @@ class DropAlertService:
             if queue is None:
                 continue
             try:
-                queue.put_nowait(row["order_id"])
-            except asyncio.QueueFull:
+                await asyncio.wait_for(queue.put(row["order_id"]), timeout=5.0)
+            except (asyncio.QueueFull, asyncio.TimeoutError):
                 LOG.error("delivery queue full while recovering %s", row["order_id"])
 
     def _spawn(self, func: Callable[..., Awaitable], name: str, *args: object) -> None:
@@ -191,8 +192,15 @@ class DropAlertService:
     async def stop(self) -> None:
         if self.stop_event is not None:
             self.stop_event.set()
-        for task in list(self._workers | self._tasks):
+        tasks = list(self._workers | self._tasks)
+        for task in tasks:
             task.cancel()
+        if tasks:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=5.0,
+                )
         if self.bus is not None:
             await self.bus.stop()
         if self.store is not None:
@@ -243,8 +251,9 @@ class DropAlertService:
                         )
                     next_poll[app.app_id] = now + app.idle_poll_seconds
                     continue
-                key = self.secretbox.decrypt(key_cipher)
+                key = ""
                 try:
+                    key = self.secretbox.decrypt(key_cipher)
                     orders = await asyncio.to_thread(self.source.fetch, app, key)
                 except OrderFeedError as exc:
                     self.store.audit("system", "order_poll", exc.code.name, app.app_id)
@@ -269,8 +278,10 @@ class DropAlertService:
                     if result == "new":
                         new_count += 1
                         try:
-                            self._delivery_queues[app.app_id].put_nowait(order.order_id)
-                        except asyncio.QueueFull:
+                            await asyncio.wait_for(
+                                self._delivery_queues[app.app_id].put(order.order_id), timeout=5.0
+                            )
+                        except (asyncio.QueueFull, asyncio.TimeoutError):
                             LOG.error("delivery queue is full for %s", app.app_id)
                     elif result == "terminal":
                         self.store.audit("system", "order_duplicate", "ignored", order.order_id)
@@ -296,6 +307,7 @@ class DropAlertService:
         while not self._stopping:
             try:
                 await self.engine.expire_challenges()
+                await self._requeue_pending()
                 idle = {app.app_id: app.idle_seconds for app in self.settings.applications}
                 await self.engine.reap_idle(idle)
             except Exception:  # noqa: BLE001
@@ -305,7 +317,7 @@ class DropAlertService:
     async def _health_loop(self) -> None:
         while not self._stopping:
             try:
-                snap = self.control.monitor.snapshot()  # type: ignore[union-attr]
+                snap = await asyncio.to_thread(self.control.monitor.snapshot)  # type: ignore[union-attr]
                 warnings = self.control.monitor.warnings(snap)  # type: ignore[union-attr]
                 if warnings and time.time() - self._last_health_alert > 600:
                     self._last_health_alert = time.time()

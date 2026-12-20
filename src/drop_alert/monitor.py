@@ -51,7 +51,14 @@ def host_metrics(data_dir: str = "/") -> HostMetrics:
                 mem_total = int(line.split()[1]) // 1024
             elif line.startswith("MemAvailable:"):
                 mem_available = int(line.split()[1]) // 1024
-    usage = shutil.disk_usage(data_dir)
+    disk_target = data_dir
+    while disk_target and not os.path.exists(disk_target):
+        parent = os.path.dirname(disk_target)
+        if parent == disk_target:
+            disk_target = "/"
+            break
+        disk_target = parent
+    usage = shutil.disk_usage(disk_target or "/")
     return HostMetrics(
         cpu_percent=round(cpu, 1),
         ram_used_mb=max(0, mem_total - mem_available),

@@ -26,6 +26,10 @@ class RetryPolicy:
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts must be >= 1")
+        if base_delay < 0:
+            raise ValueError("base_delay must be >= 0")
+        if max_delay < 0:
+            raise ValueError("max_delay must be >= 0")
         self.max_attempts = max_attempts
         self.base_delay = base_delay
         self.max_delay = max_delay
@@ -33,7 +37,13 @@ class RetryPolicy:
 
     def delay_for(self, attempt: int) -> float:
         """Deterministic exponential backoff for a 1-based attempt number."""
-        return min(self.max_delay, self.base_delay * (2 ** max(0, attempt - 1)))
+        if self.base_delay == 0 or self.max_delay == 0:
+            return 0.0
+        try:
+            delay = self.base_delay * (2 ** max(0, attempt - 1))
+        except OverflowError:
+            return float(self.max_delay)
+        return float(min(self.max_delay, delay))
 
     async def sleep_before_retry(self, attempt: int) -> None:
         delay = self.delay_for(attempt)

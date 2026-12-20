@@ -231,14 +231,19 @@ class WorkflowEngine:
                 },
             )
 
-            outcome = self._take_outcome(context)
             ok, error = await self._attempt_step(step, context, defn.id)
             steps_run += 1
+            outcome = self._take_outcome(context)
 
             if not ok:
                 last_error = error
+                error_outcome = context.pop("error_outcome", None)
                 following = self._next_state(
-                    transitions, current, "FAILURE", success=False, context=context
+                    transitions,
+                    current,
+                    str(error_outcome) if error_outcome is not None else "FAILURE",
+                    success=False,
+                    context=context,
                 )
                 if following is None or following in _FAILURE_STATES:
                     return WorkflowResult(
@@ -352,13 +357,13 @@ class WorkflowEngine:
 
     @staticmethod
     def _take_outcome(context: dict[str, object]) -> str | None:
-        """Read an outcome hint from context without mutating it."""
+        """Consume an outcome hint from the internal context copy."""
+        found: str | None = None
         for key in ("outcome", "result", "state"):
-            if key in context:
-                value = context[key]
-                if value is not None:
-                    return str(value)
-        return None
+            value = context.pop(key, None)
+            if found is None and value is not None:
+                found = str(value)
+        return found
 
     async def _emit(self, name: str, payload: dict[str, object]) -> None:
         await _publish(self.bus, Event(name, payload))

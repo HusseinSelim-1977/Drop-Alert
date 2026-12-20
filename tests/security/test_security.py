@@ -210,10 +210,15 @@ def test_ssh_gateway_trusted_host_and_fixed_payloads(monkeypatch):
         lambda _name: "/usr/bin/ssh",
     )
     sent: list[dict[str, Any]] = []
+
+    def _send(payload: dict[str, Any]) -> bool:
+        sent.append(payload)
+        return True
+
     gateway = SSHGateway(
         "trusted.example",
         known_hosts={"trusted.example"},
-        sender=lambda payload: sent.append(payload) or True,
+        sender=_send,
     )
 
     gateway.connect()

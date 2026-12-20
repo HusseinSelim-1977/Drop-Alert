@@ -97,11 +97,14 @@ class DeliveryTransaction:
         kind = str(model.get("type", "none"))
         if kind in ("none", ""):
             return 0
-        if kind == "fixed":
-            return int(model.get("amount", 0))
-        if kind == "percent":
-            percent = float(model.get("percent", 0))
-            return int(math.ceil(amount * percent / 100.0))
+        try:
+            if kind == "fixed":
+                return max(0, int(model.get("amount", 0)))
+            if kind == "percent":
+                percent = float(model.get("percent", 0))
+                return max(0, int(math.ceil(amount * percent / 100.0)))
+        except (TypeError, ValueError) as exc:
+            raise AutomationError(ErrorCode.CONFIGURATION_ERROR, f"invalid fee_model: {exc}") from exc
         return 0
 
     def _read_balance(self) -> Optional[int]:
@@ -116,14 +119,24 @@ class DeliveryTransaction:
         node = dump.find(selector)
         if node is None:
             return None
-        match = re.search(parser, node.text)
-        return int(match.group(0)) if match else None
+        try:
+            match = re.search(parser, node.text)
+        except re.error:
+            return None
+        if not match:
+            return None
+        try:
+            return int(match.group(0))
+        except (TypeError, ValueError):
+            return None
 
     def _readback_matches(self, recipient: str, amount: int) -> bool:
         dump = self.engine.dump_ui()
         texts = [str(node.text).strip() for node in dump.nodes if node.text]
-        has_recipient = any(text == recipient or text.endswith(recipient) for text in texts)
-        has_amount = any(text == str(amount) or text.endswith(str(amount)) for text in texts)
+        recipient_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(recipient)}(?![A-Za-z0-9_])")
+        amount_re = re.compile(rf"(?<!\d){re.escape(str(amount))}(?!\d)")
+        has_recipient = any(text == recipient or recipient_re.search(text) for text in texts)
+        has_amount = any(text == str(amount) or amount_re.search(text) for text in texts)
         return has_recipient and has_amount
 
     def _back_out(self) -> None:
@@ -151,8 +164,19 @@ class DeliveryTransaction:
         if selector:
             node = dump.find(selector)
             if node is not None:
-                match = re.search(str(self.raw.get("balance_parser") or r"[0-9]+"), node.text)
-                balance_after = int(match.group(0)) if match else None
+                try:
+                    match = re.search(str(self.raw.get("balance_parser") or r"[0-9]+"), node.text)
+                except re.error:
+                    match = None
+                if match:
+                    try:
+                        balance_after = int(match.group(0))
+                    except (TypeError, ValueError):
+                        balance_after = None
+        if balance_before is not None and balance_after is None:
+            return DeliveryResult.needs_review(
+                ErrorCode.DELIVERY_UNKNOWN, "the balance could not be read after the transfer"
+            )
         if (
             balance_before is not None
             and balance_after is not None
@@ -172,12 +196,20 @@ class DeliveryTransaction:
         if not self.order.confirmed:
             return DeliveryResult.failed(ErrorCode.ORDER_NOT_CONFIRMED, "the order is not confirmed")
         regex = self.raw.get("recipient_id_regex")
-        if regex and re.fullmatch(str(regex), recipient) is None:
-            return DeliveryResult.failed(
-                ErrorCode.BUYER_NOT_FOUND, "the recipient ID does not match the profile format"
-            )
-        min_amount = int(self.raw.get("min_amount", 1) or 1)
-        max_amount = int(self.raw.get("max_amount", 0) or 0)
+        if regex:
+            try:
+                matched = re.fullmatch(str(regex), recipient)
+            except re.error as exc:
+                return DeliveryResult.failed(ErrorCode.CONFIGURATION_ERROR, f"invalid recipient_id_regex: {exc}")
+            if matched is None:
+                return DeliveryResult.failed(
+                    ErrorCode.BUYER_NOT_FOUND, "the recipient ID does not match the profile format"
+                )
+        try:
+            min_amount = int(self.raw.get("min_amount", 1) or 1)
+            max_amount = int(self.raw.get("max_amount", 0) or 0)
+        except (TypeError, ValueError) as exc:
+            return DeliveryResult.failed(ErrorCode.CONFIGURATION_ERROR, f"invalid amount range: {exc}")
         if amount < min_amount or (max_amount and amount > max_amount):
             return DeliveryResult.failed(
                 ErrorCode.ORDER_INVALID, "the amount is outside the profile's allowed range"
@@ -187,7 +219,10 @@ class DeliveryTransaction:
     # -- public ---------------------------------------------------------------
     def run(self) -> DeliveryResult:
         recipient = str(self.order.buyer_user_id)
-        amount = int(self.order.token_amount)
+        try:
+            amount = int(self.order.token_amount)
+        except (TypeError, ValueError):
+            return DeliveryResult.failed(ErrorCode.ORDER_INVALID, "token amount is not a valid integer")
         invalid = self._validate(recipient, amount)
         if invalid is not None:
             return invalid
@@ -201,7 +236,10 @@ class DeliveryTransaction:
                 ErrorCode.CONFIGURATION_ERROR, "the profile has no point-of-no-return step"
             )
 
-        fee = self._fee(amount)
+        try:
+            fee = self._fee(amount)
+        except AutomationError as exc:
+            return DeliveryResult.failed(exc.code, exc.detail)
         debit = amount + fee
         balance_before = self._read_balance()
         if balance_before is not None and balance_before < debit:
