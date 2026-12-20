@@ -252,3 +252,75 @@ def test_proactive_challenge_nonterminal_raises(tmp_path, secrets):
     with pytest.raises(Exception) as exc_info:
         workflow.run(automation, resolver, handler)
     assert "challenge rejected" in str(exc_info.value)
+
+
+def test_run_without_otp_handler_handles_clean_screen():
+    """When otp_handler is None, clean screens (NONE) pass through."""
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [Step(type="click", role="login_button")],
+    )
+    automation = FakeAutomation([node("login_button")])
+    workflow.run(automation, resolver, otp_handler=None)
+    assert automation.adb.actions == [("tap", 5, 5)]
+
+
+def test_run_without_otp_handler_handles_verify_you(tmp_path, secrets):
+    """VERIFY_YOU + RESEND are handled by handle_non_otp (handled=True)."""
+    store, box, _ = secrets
+    verify_node = Node(
+        text="Confirm it's you",
+        bounds=(0, 0, 100, 50),
+    )
+    try_node = Node(
+        text="Try another way",
+        bounds=(0, 60, 100, 110),
+        clickable=True,
+    )
+    automation = FakeAutomation([node("login_button"), verify_node, try_node])
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [Step(type="click", role="login_button")],
+        store=store,
+        secretbox=box,
+    )
+    workflow.run(automation, resolver, otp_handler=None)
+    # handle_non_otp should have tapped "Try another way"
+    assert ("tap", 50, 85) in automation.adb.actions
+
+
+def test_run_without_otp_handler_raises_on_captcha(tmp_path, secrets):
+    """CAPTCHA_LIKE and UNKNOWN raise APPLICATION_UI_CHANGED."""
+    store, box, _ = secrets
+    captcha_node = Node(
+        text="Solve the CAPTCHA",
+        bounds=(0, 0, 100, 50),
+    )
+    automation = FakeAutomation([node("login_button"), captcha_node])
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [Step(type="click", role="login_button")],
+        store=store,
+        secretbox=box,
+    )
+    with pytest.raises(Exception) as exc_info:
+        workflow.run(automation, resolver, otp_handler=None)
+    assert "challenge captcha_like" in str(exc_info.value)
+
+
+def test_await_otp_without_handler_raises():
+    """await_otp_via_telegram step requires otp_handler."""
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [Step(type="await_otp_via_telegram", role="otp_field")],
+    )
+    # Use a clean screen so _check_challenge() passes (NONE),
+    # allowing execution to reach the step-level check.
+    automation = FakeAutomation([node("login_button")])
+    with pytest.raises(Exception) as exc_info:
+        workflow.run(automation, resolver, otp_handler=None)
+    assert "await_otp_via_telegram step requires otp_handler" in str(exc_info.value)

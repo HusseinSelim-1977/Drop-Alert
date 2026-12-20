@@ -275,19 +275,36 @@ class Workflow:
         return str(credentials[field])
 
     def run(self, automation: Any, role_resolver: Any, otp_handler: Any = None) -> None:
-        """Execute steps in order; check for challenges proactively after every step."""
+        """Execute steps in order; check for challenges proactively after every step.
+
+        When ``otp_handler`` is None, non-OTP challenges (VERIFY_YOU, RESEND) are
+        still handled via :func:`~.automation.challenge.handle_non_otp`.
+        Only OTP-specific steps (await_otp_via_telegram) require an otp_handler.
+        """
+        from ..automation.challenge import handle_non_otp
+
         adb = automation.adb
 
         def _check_challenge() -> None:
-            if otp_handler is None:
-                return
-            outcome = otp_handler.run(automation.dump_ui())
-            state = getattr(outcome, "state", outcome)
-            state = getattr(state, "value", str(state))
-            if state not in {"done", "entered"}:
-                raise DropAlertError(
-                    ErrorCode.APPLICATION_UI_CHANGED, f"challenge {state}"
+            if otp_handler is not None:
+                outcome = otp_handler.run(automation.dump_ui())
+                state = getattr(outcome, "state", outcome)
+                state = getattr(state, "value", str(state))
+                if state not in {"done", "entered"}:
+                    raise DropAlertError(
+                        ErrorCode.APPLICATION_UI_CHANGED, f"challenge {state}"
+                    )
+            else:
+                result = handle_non_otp(
+                    automation.dump_ui(),
+                    adb,
+                    sleeper=self._sleep,
+                    otp_field=(),
                 )
+                if not result.handled:
+                    raise DropAlertError(
+                        ErrorCode.APPLICATION_UI_CHANGED, f"challenge {result.kind.value}"
+                    )
 
         _check_challenge()
 
@@ -317,7 +334,12 @@ class Workflow:
                         adb.type_secret(value)
                     else:
                         adb.text(value)
-            elif otp_handler is not None:
+            elif step.type == "await_otp_via_telegram":
+                if otp_handler is None:
+                    raise DropAlertError(
+                        ErrorCode.CONFIGURATION_ERROR,
+                        "await_otp_via_telegram step requires otp_handler",
+                    )
                 outcome = otp_handler.run(automation.dump_ui())
                 state = getattr(outcome, "state", outcome)
                 state = getattr(state, "value", str(state))
@@ -325,10 +347,6 @@ class Workflow:
                     raise DropAlertError(
                         ErrorCode.APPLICATION_UI_CHANGED, f"OTP challenge {state}"
                     )
-            else:
-                raise DropAlertError(
-                    ErrorCode.CONFIGURATION_ERROR, "no OTP handler configured for this workflow"
-                )
 
             # Proactive challenge check after every step
             _check_challenge()
