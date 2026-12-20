@@ -167,7 +167,7 @@ def test_detect_all_signature_types():
     assert detect(verify_dump()) is ChallengeType.VERIFY_YOU
     assert detect(captcha_dump()) is ChallengeType.CAPTCHA_LIKE
     assert detect(UIDump(nodes=[visible_node(text="Resend code")])) is ChallengeType.RESEND
-    assert detect(UIDump(nodes=[visible_node(text="Nothing special")])) is ChallengeType.UNKNOWN
+    assert detect(UIDump(nodes=[visible_node(text="Nothing special")])) is ChallengeType.NONE
 
 
 def test_handle_non_otp_taps_try_another_way():
@@ -184,6 +184,19 @@ def test_handle_non_otp_never_solves_captcha():
     result = handle_non_otp(captcha_dump(), adb, sleeper=lambda _: None)
     assert result.handled is False
     assert result.action == "unsolvable"
+    assert adb.taps == []
+
+
+def test_handle_non_otp_none_returns_handled():
+    adb = FakeADB(UIDump(nodes=[visible_node(text="Home screen")]))
+    result = handle_non_otp(
+        UIDump(nodes=[visible_node(text="Home screen")]),
+        adb,
+        sleeper=lambda _: None,
+    )
+    assert result.kind is ChallengeType.NONE
+    assert result.handled is True
+    assert result.action == "none"
     assert adb.taps == []
 
 
@@ -339,3 +352,34 @@ def test_unrecognized_cancel(tmp_path):
     handler = make_handler(FakeADB(captcha_dump()), telegram, clock, tmp_path, timeout=5)
     handler.submit_reply(TelegramReply(OWNER, "/cancel", message_id=12))
     assert handler.run(captcha_dump()).state is ChallengeState.CANCELLED
+
+
+def test_run_clean_screen_noop():
+    telegram = FakeTelegram()
+    clock = Clock()
+    handler = make_handler(FakeADB(UIDump(nodes=[visible_node(text="Home")])), telegram, clock, Path("/tmp"))
+    outcome = handler.run(UIDump(nodes=[visible_node(text="Home")]))
+    assert outcome.state is ChallengeState.DONE
+    assert handler.history == [ChallengeState.DETECTED, ChallengeState.DONE]
+
+
+def test_run_verify_you_handled(tmp_path):
+    telegram, clock = FakeTelegram(), Clock()
+    adb = FakeADB(verify_dump())
+    handler = make_handler(adb, telegram, clock, tmp_path)
+    outcome = handler.run(verify_dump())
+    assert outcome.state is ChallengeState.DONE
+    assert adb.taps == [(30, 25)]
+    assert not telegram.photos
+    assert not telegram.messages
+
+
+def test_run_captcha_pauses(tmp_path):
+    telegram, clock = FakeTelegram(), Clock()
+    handler = make_handler(FakeADB(captcha_dump()), telegram, clock, tmp_path, timeout=5)
+    # Advance clock past timeout so loop exits
+    clock.advance(10)
+    outcome = handler.run(captcha_dump())
+    assert outcome.state is ChallengeState.TIMEOUT
+    screenshot = tmp_path / "challenge.png"
+    assert screenshot.exists()

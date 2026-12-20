@@ -21,6 +21,7 @@ from ..automation.challenge import (
     capture_screenshot,
     detect,
     find_action,
+    handle_non_otp,
     save_dump,
 )
 
@@ -100,13 +101,35 @@ class OtpChallengeHandler:
         self._inbox.put(reply)
 
     def run(self, dump: UIDump) -> OtpOutcome:
-        """Handle a detected challenge and return its terminal state."""
+        """Handle a challenge (or no-op on a clean screen) and return its terminal state.
+
+        Safe to call proactively after every workflow step:
+        - NONE -> return DONE immediately (no screenshot, no Telegram, no typing).
+        - VERIFY_YOU / RESEND -> run predefined handler; return DONE when handled,
+          otherwise pause_unrecognized for unsolvable cases.
+        - CAPTCHA_LIKE / UNKNOWN -> pause_unrecognized (never solve captcha).
+        - OTP -> full OTP flow (photo, owner-only reply, typing).
+        """
         self.active = True
         try:
             kind = detect(dump, self.otp_field)
-            if kind is not ChallengeType.OTP:
+            if kind is ChallengeType.OTP:
+                return self._handle_otp(dump)
+            if kind is ChallengeType.NONE:
+                self._transition(ChallengeState.DONE)
+                return OtpOutcome(self.state)
+            if kind in (ChallengeType.VERIFY_YOU, ChallengeType.RESEND):
+                result = handle_non_otp(
+                    dump,
+                    self.adb,
+                    sleeper=self._sleep,
+                    otp_field=self.otp_field,
+                )
+                if result.handled:
+                    self._transition(ChallengeState.DONE)
+                    return OtpOutcome(self.state)
                 return self.pause_unrecognized(dump, kind)
-            return self._handle_otp(dump)
+            return self.pause_unrecognized(dump, kind)
         finally:
             self.active = False
 

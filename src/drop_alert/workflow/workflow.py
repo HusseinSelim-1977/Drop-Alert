@@ -275,46 +275,60 @@ class Workflow:
         return str(credentials[field])
 
     def run(self, automation: Any, role_resolver: Any, otp_handler: Any = None) -> None:
-        """Execute steps in order; only the OTP step pauses for a challenge."""
+        """Execute steps in order; check for challenges proactively after every step."""
         adb = automation.adb
-        for position, step in enumerate(self.steps):
-            LOG.info("workflow %s step %d: %s", self.app_id, position, step.describe())
-            if step.type == "wait":
-                self._sleep(step.seconds)
-                continue
-            if step.type == "back":
-                adb.press_back()
-                continue
-            if step.type == "swipe":
-                adb.swipe(*_SWIPE_COORDS[step.direction], step.duration_ms)
-                continue
-            if step.type in {"click", "type"}:
-                node = self._resolve(role_resolver, automation, step)
-                adb.tap(*node.center)
-                if step.type == "click":
-                    continue
-                value = self._value_for(step)
-                if hasattr(adb, "clear_focused"):
-                    adb.clear_focused()
-                if step.secret or is_placeholder(step.value):
-                    if not getattr(node, "password", True):
-                        raise DropAlertError(
-                            ErrorCode.APPLICATION_UI_CHANGED,
-                            "refusing to type a secret into a non-password field",
-                        )
-                    adb.type_secret(value)
-                else:
-                    adb.text(value)
-                continue
 
+        def _check_challenge() -> None:
             if otp_handler is None:
-                raise DropAlertError(
-                    ErrorCode.CONFIGURATION_ERROR, "no OTP handler configured for this workflow"
-                )
+                return
             outcome = otp_handler.run(automation.dump_ui())
             state = getattr(outcome, "state", outcome)
             state = getattr(state, "value", str(state))
             if state not in {"done", "entered"}:
                 raise DropAlertError(
-                    ErrorCode.APPLICATION_UI_CHANGED, f"OTP challenge {state}"
-                )  # never retained on the workflow or in a log line
+                    ErrorCode.APPLICATION_UI_CHANGED, f"challenge {state}"
+                )
+
+        _check_challenge()
+
+        for position, step in enumerate(self.steps):
+            LOG.info("workflow %s step %d: %s", self.app_id, position, step.describe())
+            if step.type == "wait":
+                self._sleep(step.seconds)
+            elif step.type == "back":
+                adb.press_back()
+            elif step.type == "swipe":
+                adb.swipe(*_SWIPE_COORDS[step.direction], step.duration_ms)
+            elif step.type in {"click", "type"}:
+                node = self._resolve(role_resolver, automation, step)
+                adb.tap(*node.center)
+                if step.type == "click":
+                    pass
+                else:
+                    value = self._value_for(step)
+                    if hasattr(adb, "clear_focused"):
+                        adb.clear_focused()
+                    if step.secret or is_placeholder(step.value):
+                        if not getattr(node, "password", True):
+                            raise DropAlertError(
+                                ErrorCode.APPLICATION_UI_CHANGED,
+                                "refusing to type a secret into a non-password field",
+                            )
+                        adb.type_secret(value)
+                    else:
+                        adb.text(value)
+            elif otp_handler is not None:
+                outcome = otp_handler.run(automation.dump_ui())
+                state = getattr(outcome, "state", outcome)
+                state = getattr(state, "value", str(state))
+                if state not in {"done", "entered"}:
+                    raise DropAlertError(
+                        ErrorCode.APPLICATION_UI_CHANGED, f"OTP challenge {state}"
+                    )
+            else:
+                raise DropAlertError(
+                    ErrorCode.CONFIGURATION_ERROR, "no OTP handler configured for this workflow"
+                )
+
+            # Proactive challenge check after every step
+            _check_challenge()

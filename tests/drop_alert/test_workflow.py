@@ -211,8 +211,44 @@ def test_otp_value_never_saved_or_logged(tmp_path, secrets, caplog):
     automation = FakeAutomation([node("otp_field"), node("otp_submit", (20, 30, 40, 50))])
     with caplog.at_level(logging.INFO, logger="drop_alert.workflow.workflow"):
         workflow.run(automation, resolver, handler)
-    assert handler.calls == 1
+    # Pre-loop + OTP step + post-step proactive checks
+    assert handler.calls == 3
     assert handler.dump is not None
     assert automation.adb.actions == []
     assert OTP not in caplog.text
     assert OTP not in workflow.view()
+
+
+def test_proactive_challenge_check_passes_on_clean_screen():
+    handler = FakeOtp()
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [Step(type="click", role="login_button")],
+    )
+    automation = FakeAutomation([node("login_button")])
+    workflow.run(automation, resolver, handler)
+    # Pre-loop check + post-step check
+    assert handler.calls == 2
+    assert automation.adb.actions == [("tap", 5, 5)]
+
+
+def test_proactive_challenge_nonterminal_raises(tmp_path, secrets):
+    store, box, _ = secrets
+
+    class FailOtp:
+        def run(self, dump):
+            return SimpleNamespace(state="rejected")
+
+    handler = FailOtp()
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [Step(type="click", role="login_button")],
+        store=store,
+        secretbox=box,
+    )
+    automation = FakeAutomation([node("login_button")])
+    with pytest.raises(Exception) as exc_info:
+        workflow.run(automation, resolver, handler)
+    assert "challenge rejected" in str(exc_info.value)

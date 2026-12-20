@@ -37,10 +37,27 @@ CAPTCHA_HINTS = (
     "verify you are human",
     "select all",
 )
+# Security/verification-like signals that indicate a challenge we do not have a
+# known handler for. Checked after the known types so those keep their mapping.
+CHALLENGE_HINTS = (
+    "challenge",
+    "security",
+    "verification",
+    "verify",
+    "authentication",
+    "authenticate",
+    "unusual activity",
+    "suspicious activity",
+    "two-factor",
+    "two factor",
+    "2fa",
+    "identity check",
+)
 TRY_ANOTHER_WAY = ("try another way", "use another method", "another way")
 
 
 class ChallengeType(str, Enum):
+    NONE = "none"
     OTP = "otp"
     VERIFY_YOU = "verify_you"
     CAPTCHA_LIKE = "captcha_like"
@@ -87,7 +104,11 @@ def _has_node_hint(dump: UIDump, hints: Sequence[str]) -> bool:
 
 
 def detect(dump: UIDump, otp_field: Sequence[dict[str, Any]] = ()) -> ChallengeType:
-    """Classify a challenge screen from deterministic UIDump signatures."""
+    """Classify a challenge screen from deterministic UIDump signatures.
+
+    Returns NONE when no challenge signature is present so that proactive
+    checks around every workflow step become a cheap no-op.
+    """
     if otp_field and dump.first(otp_field) is not None:
         return ChallengeType.OTP
     if _has_node_hint(dump, OTP_FIELD_HINTS) or _has_text(dump, OTP_TEXT_HINTS):
@@ -98,7 +119,7 @@ def detect(dump: UIDump, otp_field: Sequence[dict[str, Any]] = ()) -> ChallengeT
         return ChallengeType.CAPTCHA_LIKE
     if _has_text(dump, RESEND_HINTS):
         return ChallengeType.RESEND
-    return ChallengeType.UNKNOWN
+    return ChallengeType.NONE
 
 
 def find_action(dump: UIDump, hints: Sequence[str]) -> Any:
@@ -122,6 +143,8 @@ def handle_non_otp(
     """Run the predefined non-OTP handler; never attempt to solve a captcha."""
     kind = detect(dump, otp_field)
     sleep = sleeper or time.sleep
+    if kind is ChallengeType.NONE:
+        return NonOtpResult(ChallengeType.NONE, True, "none")
     if kind in (ChallengeType.VERIFY_YOU, ChallengeType.RESEND):
         hints = TRY_ANOTHER_WAY if kind is ChallengeType.VERIFY_YOU else RESEND_HINTS
         node = find_action(dump, hints)
