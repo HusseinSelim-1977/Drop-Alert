@@ -14,6 +14,7 @@ import logging
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 LOG = logging.getLogger(__name__)
@@ -122,6 +123,68 @@ class TelegramClient:
                 raise TelegramError(f"Telegram {method} failed: {description}")
             return data.get("result", {})
         raise TelegramError(f"Telegram {method} failed after retries")
+
+    @staticmethod
+    def _multipart(fields: dict[str, str], photo: str) -> tuple[bytes, str]:
+        boundary = "----DropAlertPhoto"
+        nl = chr(13) + chr(10)
+        parts: list[bytes] = []
+        for key, value in fields.items():
+            header = f'--{boundary}{nl}Content-Disposition: form-data; name="{key}"{nl}{nl}{value}{nl}'
+            parts.append(header.encode("utf-8"))
+        data = Path(photo).read_bytes()
+        header = (
+            f'--{boundary}{nl}Content-Disposition: form-data; name="photo"; '
+            f'filename="challenge.png"{nl}Content-Type: image/png{nl}{nl}'
+        )
+        parts.append(header.encode("utf-8"))
+        parts.append(data + nl.encode("ascii"))
+        parts.append(f"--{boundary}--{nl}".encode("ascii"))
+        return b"".join(parts), boundary
+
+    def _post_multipart(self, url: str, payload: bytes, boundary: str) -> bytes:
+        request = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            return response.read()
+
+    async def send_photo(
+        self, chat_id: int | str, photo: str, caption: str | None = None
+    ) -> dict:
+        token = urllib.parse.quote(self._token, safe="")
+        url = f"{self.api_base}/bot{token}/sendPhoto"
+        fields = {"chat_id": str(chat_id)}
+        if caption:
+            fields["caption"] = str(caption)[:1024]
+        try:
+            payload, boundary = self._multipart(fields, photo)
+        except OSError:
+            raise TelegramError("Telegram sendPhoto failed: photo unavailable") from None
+        try:
+            raw = await asyncio.to_thread(self._post_multipart, url, payload, boundary)
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            exc.close()
+            raise TelegramError(
+                self._scrub(f"Telegram sendPhoto failed with HTTP {status}")
+            ) from None
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+            raise TelegramError("Telegram sendPhoto network error") from None
+        try:
+            data = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError as exc:
+            raise TelegramError("Telegram sendPhoto returned invalid JSON") from exc
+        if not isinstance(data, dict) or not data.get("ok"):
+            description = ""
+            if isinstance(data, dict):
+                description = self._scrub(str(data.get("description", ""))[:200])
+            raise TelegramError(f"Telegram sendPhoto failed: {description}")
+        result = data.get("result")
+        return result if isinstance(result, dict) else {}
 
     # -- polling ------------------------------------------------------
     async def get_updates(self, offset: int | None = None, timeout: int = 25) -> list[dict]:

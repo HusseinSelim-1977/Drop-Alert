@@ -1,0 +1,44 @@
+{
+  "cases": [
+    {
+      "label": "login_button",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Sign In\" resource-id=\"\" content-desc=\"\" class=\"android.widget.Button\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "login_button",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"登录\" resource-id=\"\" content-desc=\"\" class=\"android.widget.Button\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "next_button",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Continuar\" resource-id=\"\" content-desc=\"\" class=\"android.widget.Button\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "confirm_button",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Confirm\" resource-id=\"\" content-desc=\"\" class=\"android.widget.Button\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "confirm_button",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Enviar\" resource-id=\"\" content-desc=\"\" class=\"android.widget.Button\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "back_button",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Back\" resource-id=\"\" content-desc=\"\" class=\"android.widget.Button\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "skip_link",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Skip\" resource-id=\"\" content-desc=\"\" class=\"android.widget.TextView\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "checkbox_terms",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Acepto los términos\" resource-id=\"\" content-desc=\"\" class=\"android.widget.CheckBox\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "cases": [
+    {
+      "label": "list_item",
+      "index": 1,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"\" content-desc=\"\" class=\"android.widget.LinearLayout\" clickable=\"false\" password=\"false\" bounds=\"[0,0][480,600]\" /><node text=\"Token A\" resource-id=\"com.app:id/row\" content-desc=\"\" class=\"android.widget.LinearLayout\" clickable=\"true\" password=\"false\" bounds=\"[10,100][470,160]\" /><node text=\"Token B\" resource-id=\"com.app:id/row\" content-desc=\"\" class=\"android.widget.LinearLayout\" clickable=\"true\" password=\"false\" bounds=\"[10,170][470,230]\" /><node text=\"Token C\" resource-id=\"com.app:id/row\" content-desc=\"\" class=\"android.widget.LinearLayout\" clickable=\"true\" password=\"false\" bounds=\"[10,240][470,300]\" /></hierarchy>"
+    },
+    {
+      "label": "list_item",
+      "index": 2,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"\" content-desc=\"\" class=\"android.widget.LinearLayout\" clickable=\"false\" password=\"false\" bounds=\"[0,0][480,600]\" /><node text=\"Token A\" resource-id=\"com.app:id/row\" content-desc=\"\" class=\"android.widget.LinearLayout\" clickable=\"true\" password=\"false\" bounds=\"[10,100][470,160]\" /><node text=\"Token B\" resource-id=\"com.app:id/row\" content-desc=\"\" class=\"android.widget.LinearLayout\" clickable=\"true\" password=\"false\" bounds=\"[10,170][470,230]\" /><node text=\"Token C\" resource-id=\"com.app:id/row\" content-desc=\"\" class=\"android.widget.LinearLayout\" clickable=\"true\" password=\"false\" bounds=\"[10,240][470,300]\" /></hierarchy>"
+    },
+    {
+      "label": "view",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Welcome to the app\" resource-id=\"\" content-desc=\"\" class=\"android.widget.TextView\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "unknown",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/field_1\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "unknown",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"Continue / Confirm\" resource-id=\"com.app:id/confirm_next\" content-desc=\"\" class=\"android.widget.Button\" clickable=\"true\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    }
+  ]
+}

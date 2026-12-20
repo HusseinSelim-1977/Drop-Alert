@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from drop_alert.automation.base import Node, UIDump
+from drop_alert.secrets import SecretBox
+from drop_alert.store import Store
+from drop_alert.workflow import Step, Workflow, WorkflowValidationError
+
+OTP = "938471"
+EXAMPLE = Path(__file__).resolve().parents[2] / "config" / "workflow.example.json"
+
+
+class FakeAdb:
+    def __init__(self) -> None:
+        self.actions: list[tuple] = []
+
+    def tap(self, x: int, y: int) -> None:
+        self.actions.append(("tap", x, y))
+
+    def text(self, value: str) -> None:
+        self.actions.append(("text", value))
+
+    def type_secret(self, value: str) -> None:
+        self.actions.append(("secret", value))
+
+    def swipe(self, *args) -> None:
+        self.actions.append(("swipe", *args))
+
+    def press_back(self) -> None:
+        self.actions.append(("back",))
+
+    def clear_focused(self) -> None:
+        self.actions.append(("clear",))
+
+
+class FakeAutomation:
+    def __init__(self, nodes: list[Node]) -> None:
+        self.adb = FakeAdb()
+        self.nodes = nodes
+
+    def dump_ui(self) -> UIDump:
+        return UIDump(nodes=list(self.nodes))
+
+
+def node(role: str, bounds=(0, 0, 10, 10), password: bool = False) -> Node:
+    return Node(resource_id=role, bounds=bounds, password=password)
+
+
+def resolver(dump: UIDump, role: str, index: int | None = None) -> Node | None:
+    matches = [item for item in dump.nodes if item.resource_id == role]
+    return matches[index or 0] if matches else None
+
+
+class FakeOtp:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.dump = None
+
+    def run(self, dump):
+        self.calls += 1
+        self.dump = dump
+        return SimpleNamespace(state="done")
+
+
+@pytest.fixture
+def secrets(tmp_path):
+    store = Store(str(tmp_path / "db.sqlite3"))
+    box = SecretBox(os.urandom(32))
+    yield store, box, tmp_path / "db.sqlite3"
+    store.close()
+
+
+def test_save_load_roundtrip_and_schema_validation(tmp_path):
+    workflow = Workflow("demo", "com.example.wallet")
+    workflow.steps.extend(
+        [
+            workflow.build_step_from_command("login_button", "click"),
+            workflow.build_step_from_command("amount_field", "type", value="10"),
+            workflow.build_step_from_command("otp_field", "otp"),
+            workflow.build_step_from_command("login_button", "tap", index=0),
+            workflow.build_step_from_command("unused", "wait", value="0"),
+        ]
+    )
+    path = tmp_path / "workflow.json"
+    workflow.save(str(path))
+    loaded = Workflow.load(str(path))
+    assert loaded.to_dict() == workflow.to_dict()
+    assert loaded.steps[0] == Step(type="click", role="login_button")
+    assert loaded.steps[2].to_dict() == {"type": "await_otp_via_telegram", "role": "otp_field"}
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["schema_version"] = 2
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_mapping(data)
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_mapping(
+            {
+                "schema_version": 1,
+                "app_id": "demo",
+                "package": "com.example.wallet",
+                "steps": [{"type": "click", "role": "com.example:id/login"}],
+            }
+        )
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_mapping(
+            {
+                "schema_version": 1,
+                "app_id": "demo",
+                "package": "com.example.wallet",
+                "steps": [{"type": "click", "resource_id": "com.example:id/login"}],
+            }
+        )
+
+
+def test_example_workflow_loads():
+    workflow = Workflow.load(str(EXAMPLE))
+    assert workflow.app_id == "demo"
+    assert [step.type for step in workflow.steps].count("await_otp_via_telegram") == 1
+    assert any(step.type == "click" and step.role == "login_button" for step in workflow.steps)
+
+
+def test_duplicate_role_index_selects_the_requested_node():
+    automation = FakeAutomation(
+        [node("send_button", (100, 200, 110, 210)), node("send_button", (300, 400, 310, 410))]
+    )
+    workflow = Workflow("demo", "pkg", [Step(type="click", role="send_button", index=1)])
+    workflow.run(automation, resolver)
+    assert automation.adb.actions == [("tap", 305, 405)]
+
+
+def test_edit_ops_keep_plain_terminal_output():
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [
+            {"type": "click", "role": "login_button"},
+            {"type": "type", "role": "password_field", "value": "{{password}}", "secret": True},
+            {"type": "back"},
+        ],
+    )
+    text = workflow.view()
+    assert "login_button" in text
+    assert "{{password}}" not in text
+    assert "<html" not in text.lower()
+
+    workflow.insert(1, {"type": "wait", "seconds": 0.5})
+    assert [step.type for step in workflow.steps] == ["click", "wait", "type", "back"]
+    workflow.replace(1, {"type": "swipe", "direction": "down"})
+    assert workflow.steps[1].direction == "down"
+    workflow.reorder(3, 0)
+    assert [step.type for step in workflow.steps] == ["back", "click", "swipe", "type"]
+    workflow.delete(0)
+    assert [step.type for step in workflow.steps] == ["click", "swipe", "type"]
+    with pytest.raises(IndexError):
+        workflow.delete(9)
+
+
+def test_encrypted_credentials_and_no_plaintext_in_workflow(tmp_path, secrets):
+    store, box, db_path = secrets
+    workflow = Workflow("demo", "pkg", store=store, secretbox=box)
+    workflow.set_credentials("seller", "hunter2")
+    assert b"hunter2" not in db_path.read_bytes()
+    assert workflow.load_credentials() == {"username": "seller", "password": "hunter2"}
+
+    step = workflow.build_step_from_command(
+        "password_field", "type", value="new-secret-value", secret=True
+    )
+    assert step.value == "{{password}}"
+    assert step.secret is True
+    assert b"new-secret-value" not in db_path.read_bytes()
+    assert workflow.load_credentials()["password"] == "new-secret-value"
+
+    path = tmp_path / "workflow.json"
+    workflow.save(str(path))
+    assert "new-secret-value" not in path.read_text(encoding="utf-8")
+
+    automation = FakeAutomation([node("password_field", password=True)])
+    workflow.steps = [step]
+    workflow.run(automation, resolver)
+    assert ("secret", "new-secret-value") in automation.adb.actions
+    assert ("text", "new-secret-value") not in automation.adb.actions
+
+
+def test_otp_value_never_saved_or_logged(tmp_path, secrets, caplog):
+    store, box, _ = secrets
+    handler = FakeOtp()
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [
+            {
+                "type": "await_otp_via_telegram",
+                "role": "otp_field",
+                "submit_role": "otp_submit",
+            }
+        ],
+        store=store,
+        secretbox=box,
+    )
+    path = tmp_path / "workflow.json"
+    workflow.save(str(path))
+    assert OTP not in path.read_text(encoding="utf-8")
+
+    automation = FakeAutomation([node("otp_field"), node("otp_submit", (20, 30, 40, 50))])
+    with caplog.at_level(logging.INFO, logger="drop_alert.workflow.workflow"):
+        workflow.run(automation, resolver, handler)
+    assert handler.calls == 1
+    assert handler.dump is not None
+    assert automation.adb.actions == []
+    assert OTP not in caplog.text
+    assert OTP not in workflow.view()

@@ -1,0 +1,54 @@
+{
+  "cases": [
+    {
+      "label": "username_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/username\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "username_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/email_address\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "username_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/usuario\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "password_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/password\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"true\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "password_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"パスワード\" resource-id=\"\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "otp_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/otp\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "otp_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/verification_code\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "amount_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/amount\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "recipient_field",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/recipient_address\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    },
+    {
+      "label": "search_box",
+      "index": 0,
+      "xml": "<hierarchy><node text=\"\" resource-id=\"com.app:id/search\" content-desc=\"\" class=\"android.widget.EditText\" clickable=\"false\" password=\"false\" bounds=\"[0,0][400,60]\" /></hierarchy>"
+    }
+  ]
+}

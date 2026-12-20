@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "app_id": "demo",
+  "package": "com.example.wallet",
+  "steps": [
+    {
+      "type": "type",
+      "role": "username_field",
+      "value": "{{username}}",
+      "secret": true
+    },
+    {
+      "type": "type",
+      "role": "password_field",
+      "value": "{{password}}",
+      "secret": true
+    },
+    {
+      "type": "click",
+      "role": "login_button"
+    },
+    {
+      "type": "wait",
+      "seconds": 1.0
+    },
+    {
+      "type": "await_otp_via_telegram",
+      "role": "otp_field",
+      "submit_role": "otp_submit"
+    },
+    {
+      "type": "click",
+      "role": "transfer_entry"
+    },
+    {
+      "type": "type",
+      "role": "recipient_field",
+      "value": "buyer-123"
+    },
+    {
+      "type": "type",
+      "role": "amount_field",
+      "value": "10"
+    },
+    {
+      "type": "click",
+      "role": "send_button"
+    }
+  ]
+}

@@ -19,6 +19,7 @@ from typing import Any
 from drop_alert.models import Role
 
 from .client import TelegramClient
+from .otp import TelegramReply
 
 LOG = logging.getLogger(__name__)
 
@@ -84,8 +85,12 @@ class TelegramBot:
         self._invalid_times: dict[int, list[float]] = {}
         self._lockout_until: dict[int, float] = {}
         self._limited_notice: dict[int, float] = {}
+        self._otp_handler: Any | None = None
 
     # -- public API ---------------------------------------------------
+    def set_otp_handler(self, handler: Any | None) -> None:
+        self._otp_handler = handler
+
     async def run(self, stop_event: asyncio.Event) -> None:
         self._bootstrap_owner()
         offset: int | None = None
@@ -441,6 +446,22 @@ class TelegramBot:
             self._record_invalid(tg_id)
             self._audit(tg_id, "unauthorized", "denied", "")
             return
+
+        otp_handler = self._otp_handler
+        if otp_handler is not None and getattr(otp_handler, "active", False):
+            try:
+                otp_chat_id = int(otp_handler.owner_chat_id)
+            except (TypeError, ValueError):
+                otp_chat_id = -1
+            if chat_id == otp_chat_id:
+                try:
+                    otp_message_id = int(message_id) if message_id is not None else None
+                except (TypeError, ValueError):
+                    otp_message_id = None
+                otp_handler.submit_reply(
+                    TelegramReply(chat_id=chat_id, text=text, message_id=otp_message_id)
+                )
+                return
 
         if tg_id in self._pending or tg_id in self._pending_challenge:
             if command == "/cancel":

@@ -24,6 +24,7 @@ from drop_alert.models import (  # noqa: E402
 )
 from drop_alert.telegram import TelegramBot  # noqa: E402
 from drop_alert.telegram.client import TelegramClient, TelegramError  # noqa: E402
+from drop_alert.telegram.sync import TelegramOtpBridge  # noqa: E402
 
 
 class FakeClient:
@@ -727,3 +728,63 @@ def test_client_errors_and_repr_never_include_token(monkeypatch):
     assert token not in str(info.value)
     assert token not in repr(TelegramClient(token))
     assert urllib.parse.quote(token, safe="") in seen["url"]
+
+
+def test_bot_routes_active_otp_replies_to_handler():
+    bot, client, _ = make_bot()
+
+    class Handler:
+        owner_chat_id = 1
+        active = True
+
+        def __init__(self) -> None:
+            self.replies = []
+
+        def submit_reply(self, reply):
+            self.replies.append(reply)
+
+    handler = Handler()
+    bot.set_otp_handler(handler)
+    asyncio.run(bot.handle_update(message_update(1, "938471", message_id=7)))
+    assert len(handler.replies) == 1
+    assert handler.replies[0].text == "938471"
+    assert handler.replies[0].message_id == 7
+    assert client.sent == []
+
+
+def test_otp_bridge_only_forwards_owner_messages():
+    class Handler:
+        owner_chat_id = 1
+        active = True
+
+        def __init__(self) -> None:
+            self.replies = []
+
+        def submit_reply(self, reply):
+            self.replies.append(reply)
+
+    handler = Handler()
+    bridge = TelegramOtpBridge(FakeClient())
+    bridge.attach(handler)
+    bridge._submit(message_update(1, "1234")["message"])
+    bridge._submit(message_update(999, "5678")["message"])
+    assert [reply.text for reply in handler.replies] == ["1234"]
+
+
+def test_client_send_photo_uploads_without_exposing_token(monkeypatch, tmp_path: Path) -> None:
+    photo = tmp_path / "challenge.png"
+    photo.write_bytes(b"png-bytes")
+    seen = {}
+
+    def fake_urlopen(request, timeout=0):
+        seen["url"] = request.full_url
+        seen["data"] = request.data
+        return _Response(json.dumps({"ok": True, "result": {"message_id": 9}}).encode())
+
+    monkeypatch.setattr(client_module.urllib.request, "urlopen", fake_urlopen)
+    token = "123456:AAH-secret-token"
+    result = asyncio.run(TelegramClient(token).send_photo(1, str(photo), "OTP screenshot"))
+    assert result["message_id"] == 9
+    assert "sendPhoto" in seen["url"]
+    assert b"png-bytes" in seen["data"]
+    assert token not in seen["url"]
