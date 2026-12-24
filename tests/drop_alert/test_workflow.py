@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from drop_alert.automation.base import Node, UIDump
+from drop_alert.errors import ErrorCode
 from drop_alert.secrets import SecretBox
 from drop_alert.store import Store
 from drop_alert.workflow import Step, Workflow, WorkflowValidationError
@@ -44,8 +45,10 @@ class FakeAutomation:
     def __init__(self, nodes: list[Node]) -> None:
         self.adb = FakeAdb()
         self.nodes = nodes
+        self.dump_calls = 0
 
     def dump_ui(self) -> UIDump:
+        self.dump_calls += 1
         return UIDump(nodes=list(self.nodes))
 
 
@@ -211,8 +214,8 @@ def test_otp_value_never_saved_or_logged(tmp_path, secrets, caplog):
     automation = FakeAutomation([node("otp_field"), node("otp_submit", (20, 30, 40, 50))])
     with caplog.at_level(logging.INFO, logger="drop_alert.workflow.workflow"):
         workflow.run(automation, resolver, handler)
-    # Pre-loop + OTP step + post-step proactive checks
-    assert handler.calls == 3
+    # One pre-loop check and one OTP step check; no duplicate around the OTP step
+    assert handler.calls == 2
     assert handler.dump is not None
     assert automation.adb.actions == []
     assert OTP not in caplog.text
@@ -324,3 +327,97 @@ def test_await_otp_without_handler_raises():
     with pytest.raises(Exception) as exc_info:
         workflow.run(automation, resolver, otp_handler=None)
     assert "await_otp_via_telegram step requires otp_handler" in str(exc_info.value)
+
+
+def test_single_dump_per_step_and_no_duplicate_otp_check():
+    handler = FakeOtp()
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [
+            Step(type="click", role="login_button"),
+            Step(type="await_otp_via_telegram", role="otp_field"),
+            Step(type="click", role="send_button"),
+        ],
+    )
+    automation = FakeAutomation([node("login_button"), node("send_button")])
+    workflow.run(automation, resolver, handler)
+    # Initial dump + one refresh after each step, reused for role resolution.
+    assert automation.dump_calls == 4
+    # Pre-loop + two post-click checks + OTP step (no duplicate right after OTP).
+    assert handler.calls == 4
+
+
+def test_order_confirmation_clears_all_input_fields(caplog):
+    order = SimpleNamespace(recipient_id="buyer-123", amount=10, app_id="demo")
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [
+            Step(type="type", role="recipient_field", value="buyer-123"),
+            Step(type="type", role="amount_field", value="10"),
+            Step(type="type", role="note_field", value="gift"),
+            Step(type="click", role="send_button"),
+        ],
+    )
+    recipient = node("recipient_field", (0, 0, 10, 10))
+    amount = node("amount_field", (0, 20, 10, 30))
+    note = node("note_field", (0, 40, 10, 50))
+    send = node("send_button", (0, 60, 10, 70))
+    confirmation = Node(text="Recipient buyer-123 Amount 10")
+    automation = FakeAutomation([recipient, amount, note, send, confirmation])
+
+    with caplog.at_level(logging.INFO, logger="drop_alert.workflow.workflow"):
+        workflow.run(automation, resolver, order=order)
+
+    for field in (recipient, amount, note):
+        assert automation.adb.actions.count(("tap", *field.center)) >= 2
+    # Each typed field was focused and cleared at least once before and after the tap.
+    assert automation.adb.actions.count(("clear",)) >= 6
+    assert "buyer-123" not in caplog.text
+    assert automation.dump_calls == 5
+
+    # Order from the real dataclass uses buyer_user_id / token_amount / application_id.
+    from drop_alert.models import Order
+
+    real_order = Order(
+        order_id="o1",
+        application_id="demo",
+        buyer_user_id="buyer-123",
+        token_amount=10,
+        confirmed=True,
+    )
+    workflow.run(automation, resolver, order=real_order)
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        SimpleNamespace(recipient_id="other-user", amount=10, app_id="demo"),
+        SimpleNamespace(recipient_id="buyer-123", amount=99, app_id="demo"),
+        SimpleNamespace(recipient_id="buyer-123", amount=10, app_id="other"),
+    ],
+)
+def test_order_mismatch_fails_safe(order):
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [
+            Step(type="type", role="recipient_field", value="buyer-123"),
+            Step(type="type", role="amount_field", value="10"),
+            Step(type="click", role="send_button"),
+        ],
+    )
+    send = node("send_button", (0, 60, 10, 70))
+    automation = FakeAutomation(
+        [
+            node("recipient_field"),
+            node("amount_field"),
+            send,
+            Node(text="Recipient buyer-123 Amount 10"),
+        ]
+    )
+    with pytest.raises(Exception) as exc_info:
+        workflow.run(automation, resolver, order=order)
+    assert exc_info.value.code in {ErrorCode.ORDER_INVALID, ErrorCode.DELIVERY_UNKNOWN}
+    assert automation.adb.actions[-1] == ("tap", *send.center)

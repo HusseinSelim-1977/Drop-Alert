@@ -7,6 +7,7 @@ identified the script stops, marks the application unhealthy, and never sends.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..errors import DropAlertError, ErrorCode
-from ..models import AppSpec, ChallengeKind, ChallengeRequest, DeliveryResult, Order
+from ..models import AppSpec, ChallengeKind, ChallengeRequest, DeliveryResult, DeliveryStatus, Order
 
 _REDACTION_PATTERNS = (
     # Card-like numbers, including separators.
@@ -152,9 +153,9 @@ class ADB:
         self.shell("input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms))
 
     def clear_focused(self) -> None:
-        self.shell("input", "keyevent", "KEYCODE_MOVE_END")
-        for _ in range(4):
-            self.shell("input", "keyevent", "KEYCODE_DEL")
+        # ponytail: 64 deletions clears typical IDs/notes/amounts in one ADB call;
+        # raise the count if a profile ever uses longer fields.
+        self.shell("input", "keyevent", "KEYCODE_MOVE_END", *("KEYCODE_DEL",) * 64)
 
     def install(self, apk_path: str, timeout: int = 180) -> None:
         """Install a single APK.  Never used for cached secrets; path only."""
@@ -504,6 +505,7 @@ class ProfileAutomation:
         self._clock = clock or time.monotonic
         self._sleep = sleeper or time.sleep
         self._lock = lock_for_app(app.app_id)
+        self._last_dump: UIDump | None = None
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -560,8 +562,9 @@ class ProfileAutomation:
                 raise ScreenTimeout(f"timed out waiting for screen {name}")
             self._sleep(interval)
 
-    def _resolve(self, selector: Any) -> Node:
-        node = self._dump().first(self._selectors(selector))
+    def _resolve(self, selector: Any, dump: UIDump | None = None) -> Node:
+        current = dump if dump is not None else self._dump()
+        node = current.first(self._selectors(selector))
         if node is None:
             raise UIChanged("selector target is not on screen")
         return node
@@ -583,8 +586,8 @@ class ProfileAutomation:
         else:
             self.adb.text(value)
 
-    def clear_field(self, selector: Any) -> None:
-        node = self._resolve(selector)
+    def clear_field(self, selector: Any, dump: UIDump | None = None) -> None:
+        node = self._resolve(selector, dump)
         self._tap(node)
         self.adb.clear_focused()
 
@@ -601,7 +604,21 @@ class ProfileAutomation:
         raise UIChanged("element not found after swipes")
 
     def _dump(self) -> UIDump:
-        return self.adb.dump()
+        self._last_dump = self.adb.dump()
+        return self._last_dump
+
+    def _wait_for(
+        self, selectors: Sequence[Mapping[str, Any]], timeout: float = 2.0, interval: float = 0.1
+    ) -> UIDump | None:
+        """Poll only while the target is absent; the first matching dump wins."""
+        deadline = self._clock() + timeout
+        while True:
+            dump = self._dump()
+            if dump.first(selectors) is not None:
+                return dump
+            if self._clock() >= deadline:
+                return None
+            self._sleep(interval)
 
     def _require(self, dump: UIDump, selectors: Sequence[Mapping[str, Any]], what: str) -> Node:
         node = dump.first(selectors)
@@ -612,8 +629,14 @@ class ProfileAutomation:
     def _tap(self, node: Node) -> None:
         self.adb.tap(*node.center)
 
-    def _type_into(self, selectors: Sequence[Mapping[str, Any]], value: str, what: str) -> None:
-        node = self._require(self._dump(), selectors, what)
+    def _type_into(
+        self,
+        selectors: Sequence[Mapping[str, Any]],
+        value: str,
+        what: str,
+        dump: UIDump | None = None,
+    ) -> None:
+        node = self._require(dump if dump is not None else self._dump(), selectors, what)
         self._tap(node)
         self.adb.clear_focused()
         self.adb.text(value)
@@ -646,65 +669,148 @@ class ProfileAutomation:
             )
         )
 
+    def _result_matches_order(self, dump: UIDump) -> bool:
+        """Confirm the result screen names the confirmed order's recipient and amount."""
+        order = self._order
+        if order is None or not order.confirmed:
+            return False
+        if self.profile.package and dump.package and dump.package != self.profile.package:
+            return False
+        recipient = str(order.buyer_user_id).strip()
+        try:
+            amount = str(int(order.token_amount))
+        except (TypeError, ValueError):
+            return False
+        if not recipient or not amount:
+            return False
+        texts = [node.text for node in dump.nodes if node.text]
+        texts.extend(node.description for node in dump.nodes if node.description)
+        recipient_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(recipient)}(?![A-Za-z0-9_])")
+        amount_re = re.compile(rf"(?<!\d){re.escape(amount)}(?!\d)")
+        return any(recipient_re.search(text) for text in texts) and any(
+            amount_re.search(text) for text in texts
+        )
+
+    def _transaction_field_selectors(self) -> list[Any]:
+        selectors: list[Any] = [
+            *self._selectors(self.profile.user_field),
+            *self._selectors(self.profile.amount_field),
+        ]
+        raw = self.profile.raw if isinstance(self.profile.raw, Mapping) else {}
+        for step in raw.get("send_flow") or []:
+            if not isinstance(step, Mapping) or step.get("action") != "type" or step.get("secret"):
+                continue
+            typed = step.get("selectors") or step.get("selector")
+            if typed:
+                selectors.extend(self._selectors(typed))
+        unique: list[Any] = []
+        seen: set[str] = set()
+        for selector in selectors:
+            key = repr(selector)
+            if key not in seen:
+                seen.add(key)
+                unique.append(selector)
+        return unique
+
+    def _clear_transaction_fields(self, dump: UIDump | None = None) -> None:
+        """Best-effort clear of every transaction input, reusing one dump."""
+        current = dump if dump is not None else self._last_dump
+        if current is None:
+            return
+        for selector in self._transaction_field_selectors():
+            with contextlib.suppress(Exception):
+                self.clear_field(selector, dump=current)
+
+    def _confirm_result(self, result: DeliveryResult) -> DeliveryResult:
+        """Post-check a send_flow result against the order, then clear inputs."""
+        if result.status != DeliveryStatus.DELIVERED:
+            self._clear_transaction_fields()
+            return result
+        dump = self._last_dump
+        if not dump or not self._result_matches_order(dump):
+            self._clear_transaction_fields(dump)
+            return DeliveryResult.needs_review(
+                ErrorCode.DELIVERY_UNKNOWN,
+                "the result screen did not confirm the order's recipient and amount",
+            )
+        self._clear_transaction_fields(dump)
+        return result
+
     def _wait_result(self, deadline: float) -> DeliveryResult:
         last_text = ""
-        while time.monotonic() < deadline:
+        while True:
             if self._cancelled:
                 return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, "delivery cancelled before result")
             dump = self._dump()
             last_text = dump.text()
-            if dump.has_any_text(self.profile.success_texts):
-                return DeliveryResult.delivered()
             for pattern in self.profile.failure_patterns:
                 keywords = [str(v) for v in pattern.get("keywords", [])]
                 if keywords and dump.has_any_text(keywords):
                     code = int(pattern.get("code", ErrorCode.DELIVERY_FAILED))
+                    self._clear_transaction_fields(dump)
                     return DeliveryResult.failed(code, str(pattern.get("detail", ""))[:300])
+            if dump.has_any_text(self.profile.success_texts):
+                if not self._result_matches_order(dump):
+                    self._clear_transaction_fields(dump)
+                    return DeliveryResult.needs_review(
+                        ErrorCode.DELIVERY_UNKNOWN,
+                        "the result screen did not confirm the order's recipient and amount",
+                    )
+                self._clear_transaction_fields(dump)
+                return DeliveryResult.delivered()
             try:
                 self._on_challenge(dump)
             except ChallengeRequired:
                 raise
-            time.sleep(0.6)
+            if self._clock() >= deadline:
+                break
+            self._sleep(0.2)
         if last_text:
             return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, redact_text(last_text))
         return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, "no result screen appeared")
 
     def run(self, order: Order) -> DeliveryResult:
-        if self.profile.raw.get("send_flow"):
-            from .transaction import DeliveryTransaction
-
-            with self._lock:
-                return DeliveryTransaction(self, order, getattr(self, "journal", None)).run()
+        self._order = order
         with self._lock:
+            if self.profile.raw.get("send_flow"):
+                from .transaction import DeliveryTransaction
+
+                return self._confirm_result(
+                    DeliveryTransaction(self, order, getattr(self, "journal", None)).run()
+                )
             return self._run_locked(order)
 
     def _run_locked(self, order: Order) -> DeliveryResult:
         self._order = order
         self._open_app()
-        time.sleep(1.0)
-        dump = self._dump()
+        entry_or_field = [
+            *self._selectors(self.profile.transfer_entry),
+            *self._selectors(self.profile.user_field),
+        ]
+        dump = self._wait_for(entry_or_field, timeout=2.0)
+        if dump is None:
+            raise UIChanged("transfer entry and buyer field are both missing")
         if self.profile.package and dump.package and dump.package != self.profile.package:
             raise UIChanged("foreground package is not the expected application")
         if dump.first(self.profile.user_field) is None:
-            entry = dump.first(self.profile.transfer_entry)
-            if entry is None:
-                raise UIChanged("transfer entry and buyer field are both missing")
-            self._tap(entry)
-            time.sleep(0.8)
-            dump = self._dump()
-        if dump.first(self.profile.user_field) is None:
-            raise UIChanged("buyer UserID field is missing after opening transfer screen")
-        self._type_into(self.profile.user_field, order.buyer_user_id, "buyer UserID field")
+            self._tap(self._require(dump, self._selectors(self.profile.transfer_entry), "transfer entry"))
+            dump = self._wait_for(self.profile.user_field, timeout=2.0)
+            if dump is None:
+                raise UIChanged("buyer UserID field is missing after opening transfer screen")
+        self._type_into(self.profile.user_field, order.buyer_user_id, "buyer UserID field", dump=dump)
         self._type_into(self.profile.amount_field, str(order.token_amount), "token amount field")
-        review = self._require(self._dump(), self.profile.review_button, "review button")
-        self._tap(review)
-        time.sleep(0.8)
-        confirm = self._require(self._dump(), self.profile.confirm_button, "confirmation button")
+        review_dump = self._wait_for(self.profile.review_button, timeout=2.0)
+        if review_dump is None:
+            raise UIChanged("required review button is not on screen")
+        self._tap(self._require(review_dump, self.profile.review_button, "review button"))
+        confirm_dump = self._wait_for(self.profile.confirm_button, timeout=2.0)
+        if confirm_dump is None:
+            raise UIChanged("required confirmation button is not on screen")
         if self._cancelled:
             return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, "delivery cancelled before confirmation")
-        self._tap(confirm)
+        self._tap(self._require(confirm_dump, self.profile.confirm_button, "confirmation button"))
         self._phase = "submitted"
-        return self._wait_result(time.monotonic() + self.profile.result_timeout_seconds)
+        return self._wait_result(self._clock() + self.profile.result_timeout_seconds)
 
     def submit_challenge(self, answer: str) -> DeliveryResult:
         if self._phase not in {"submitted", "login_challenge"}:
@@ -733,7 +839,7 @@ class ProfileAutomation:
         finally:
             answer = ""  # never retain the value
         if self._phase == "login_challenge":
-            self._sleep(1.0)
+            self._sleep(0.3)
             dump = self._dump()
             logged_in_check = self._selectors(self.profile.raw.get("logged_in_check", []))
             if (logged_in_check and dump.first(logged_in_check) is not None) or dump.has_any_text(
@@ -745,7 +851,7 @@ class ProfileAutomation:
             if dump.has_any_text(login.get("invalid_texts", [])):
                 raise AutomationError(ErrorCode.INVALID_CREDENTIALS, "login rejected")
             raise AutomationError(ErrorCode.EXPIRED_SESSION, "login state could not be confirmed after challenge")
-        return self._wait_result(time.monotonic() + self.profile.result_timeout_seconds)
+        return self._wait_result(self._clock() + self.profile.result_timeout_seconds)
 
     def _raise_challenge_from_screens(self, dump: UIDump) -> None:
         """Raise ChallengeRequired when the current screen is a tagged challenge."""

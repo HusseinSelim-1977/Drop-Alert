@@ -66,8 +66,10 @@ class FakeUIADB(ADB):
         self.cleared = 0
         self.backs = 0
         self.swipes = []
+        self.dump_calls = 0
 
     def dump(self, timeout=12):
+        self.dump_calls += 1
         if self.dumps:
             self.last = UIDump.parse(self.dumps.pop(0))
         elif self.last is None:
@@ -215,3 +217,19 @@ def test_per_app_lock_is_shared():
     first, _ = engine(profile=profile, app_id="same")
     second, _ = engine(profile=profile, app_id="same")
     assert first._lock is second._lock
+
+
+def test_wait_for_reuses_settled_dump_without_sleeping():
+    adb = FakeUIADB([xml(node(rid=":id/recipient"), node(rid=":id/amount"))])
+    autom, _ = engine(adb=adb)
+    slept = []
+    autom._sleep = slept.append
+    dump = autom._wait_for(
+        [{"resource_id_suffix": ":id/recipient"}, {"resource_id_suffix": ":id/amount"}]
+    )
+    assert dump is not None
+    assert adb.dump_calls == 1
+    assert slept == []
+    found = autom._resolve({"resource_id_suffix": ":id/amount"}, dump=dump)
+    assert found.resource_id == ":id/amount"
+    assert adb.dump_calls == 1

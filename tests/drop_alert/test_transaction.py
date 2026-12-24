@@ -46,6 +46,7 @@ class FakeTxADB(ADB):
         self.events = []
         self.texts = []
         self.secrets = []
+        self.clears = 0
 
     def dump(self, timeout=12):
         if not self.dumps:
@@ -63,7 +64,7 @@ class FakeTxADB(ADB):
         self.secrets.append(value)
 
     def clear_focused(self):
-        pass
+        self.clears += 1
 
     def press_back(self):
         self.events.append(("back", None))
@@ -157,3 +158,37 @@ def test_engine_run_delegates_send_flow():
     result = eng.run(order())
     assert result.status == DeliveryStatus.DELIVERED
     assert journaled == ["about_to_confirm"]
+    assert adb.clears == 2  # typed recipient + amount, no extra field clears
+
+
+def test_engine_run_rejects_result_with_wrong_recipient_or_amount():
+    dumps = happy_dumps()
+    dumps[-1] = screen(
+        node("Success", ":id/success"),
+        node("Balance 90", ":id/balance"),
+        node("bob 10", ":id/history_row"),
+    )
+    assert engine(FakeTxADB(dumps)).run(order()).status == DeliveryStatus.NEEDS_REVIEW
+
+    dumps = happy_dumps()
+    dumps[-1] = screen(
+        node("Success", ":id/success"),
+        node("Balance 90", ":id/balance"),
+        node("alice 99", ":id/history_row"),
+    )
+    assert engine(FakeTxADB(dumps)).run(order()).status == DeliveryStatus.NEEDS_REVIEW
+
+
+def test_engine_run_clears_inputs_present_on_result_screen():
+    dumps = happy_dumps()
+    dumps[-1] = screen(
+        node("Success", ":id/success"),
+        node("Balance 90", ":id/balance"),
+        node("alice 10", ":id/history_row"),
+        node("", ":id/recipient"),
+        node("", ":id/amount"),
+    )
+    adb = FakeTxADB(dumps)
+    result = engine(adb).run(order())
+    assert result.status == DeliveryStatus.DELIVERED
+    assert adb.clears == 4  # 2 typed + 2 cleared

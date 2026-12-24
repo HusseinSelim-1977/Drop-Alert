@@ -7,8 +7,10 @@ OTP codes are fetched at run time, typed, and never stored or logged.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import re
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -255,9 +257,17 @@ class Workflow:
         return self.view()
 
     # -- execution -----------------------------------------------------
-    def _resolve(self, role_resolver: Any, automation: Any, step: Step, role: str = "") -> Any:
+    def _resolve(
+        self,
+        role_resolver: Any,
+        automation: Any,
+        step: Step,
+        role: str = "",
+        dump: Any = None,
+    ) -> Any:
         target = role or step.role
-        node = role_resolver(automation.dump_ui(), target, step.index)
+        ui = dump if dump is not None else automation.dump_ui()
+        node = role_resolver(ui, target, step.index)
         if node is None:
             raise DropAlertError(ErrorCode.APPLICATION_UI_CHANGED, f"role {target} is not on screen")
         return node
@@ -274,42 +284,126 @@ class Workflow:
             )
         return str(credentials[field])
 
-    def run(self, automation: Any, role_resolver: Any, otp_handler: Any = None) -> None:
+    @staticmethod
+    def _order_fields(order: Any) -> tuple[str, Any, str]:
+        get = order.get if isinstance(order, Mapping) else lambda key, default=None: getattr(
+            order, key, default
+        )
+        recipient = get("recipient_id", None)
+        if recipient is None:
+            recipient = get("buyer_user_id", "")
+        amount = get("amount", None)
+        if amount is None:
+            amount = get("token_amount", None)
+        app_id = get("app_id", None)
+        if app_id is None:
+            app_id = get("application_id", "")
+        return str(recipient or "").strip(), amount, str(app_id or "").strip()
+
+    def _verify_order(self, order: Any, dump: Any) -> None:
+        """Fail safe unless the confirmation screen shows the order's recipient and amount."""
+        recipient, amount, app_id = self._order_fields(order)
+        if app_id and app_id != self.app_id:
+            raise DropAlertError(ErrorCode.ORDER_INVALID, "order application does not match workflow")
+        if isinstance(amount, bool):
+            raise DropAlertError(ErrorCode.ORDER_INVALID, "order amount is invalid")
+        try:
+            expected_amount = int(amount)
+        except (TypeError, ValueError) as exc:
+            raise DropAlertError(ErrorCode.ORDER_INVALID, "order amount is invalid") from exc
+        if not recipient or expected_amount <= 0:
+            raise DropAlertError(ErrorCode.ORDER_INVALID, "order recipient and amount are required")
+        texts = [
+            value.strip()
+            for node in dump.nodes
+            for value in (node.text, node.description)
+            if value and value.strip()
+        ]
+        recipient_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(recipient)}(?![A-Za-z0-9_])")
+        amount_re = re.compile(rf"(?<!\d){re.escape(str(expected_amount))}(?!\d)")
+        if not any(recipient_re.search(text) for text in texts) or not any(
+            amount_re.search(text) for text in texts
+        ):
+            raise DropAlertError(
+                ErrorCode.DELIVERY_UNKNOWN,
+                "transaction confirmation did not match order recipient or amount",
+            )
+
+    def _input_roles(self) -> list[Step]:
+        seen: set[tuple[str, Optional[int]]] = set()
+        fields: list[Step] = []
+        for step in self.steps:
+            if step.type == "type" and (step.role, step.index) not in seen:
+                seen.add((step.role, step.index))
+                fields.append(step)
+        return fields
+
+    def _clear_input_fields(self, automation: Any, role_resolver: Any, dump: Any) -> None:
+        """Best-effort clear of every field the workflow typed into; no values logged."""
+        adb = automation.adb
+        clear = getattr(adb, "clear_focused", None)
+        if clear is None:
+            return
+        fields = self._input_roles()
+        cleared_any = False
+        for step in fields:
+            with contextlib.suppress(Exception):
+                node = self._resolve(role_resolver, automation, step, dump=dump)
+                adb.tap(*node.center)
+                clear()
+                cleared_any = True
+        if fields and not cleared_any:
+            with contextlib.suppress(Exception):
+                clear()
+
+    def run(
+        self,
+        automation: Any,
+        role_resolver: Any,
+        otp_handler: Any = None,
+        order: Any = None,
+    ) -> None:
         """Execute steps in order; check for challenges proactively after every step.
 
         When ``otp_handler`` is None, non-OTP challenges (VERIFY_YOU, RESEND) are
         still handled via :func:`~.automation.challenge.handle_non_otp`.
         Only OTP-specific steps (await_otp_via_telegram) require an otp_handler.
+        One UIDump per step is shared by challenge detection, role resolution and
+        confirmation read-back.  When ``order`` is given, the final screen must
+        show its recipient/userID and amount before the run is treated as confirmed.
         """
-        from ..automation.challenge import handle_non_otp
+        from ..automation.challenge import ChallengeType, detect, handle_non_otp
 
         adb = automation.adb
 
-        def _check_challenge() -> None:
+        def _check_challenge(dump: Any) -> bool:
+            """Check ``dump``; return True if no UI-changing challenge action occurred."""
             if otp_handler is not None:
-                outcome = otp_handler.run(automation.dump_ui())
+                outcome = otp_handler.run(dump)
                 state = getattr(outcome, "state", outcome)
                 state = getattr(state, "value", str(state))
                 if state not in {"done", "entered"}:
                     raise DropAlertError(
                         ErrorCode.APPLICATION_UI_CHANGED, f"challenge {state}"
                     )
-            else:
-                result = handle_non_otp(
-                    automation.dump_ui(),
-                    adb,
-                    sleeper=self._sleep,
-                    otp_field=(),
+                return detect(dump, getattr(otp_handler, "otp_field", ())) is ChallengeType.NONE
+            result = handle_non_otp(dump, adb, sleeper=self._sleep, otp_field=())
+            if not result.handled:
+                raise DropAlertError(
+                    ErrorCode.APPLICATION_UI_CHANGED, f"challenge {result.kind.value}"
                 )
-                if not result.handled:
-                    raise DropAlertError(
-                        ErrorCode.APPLICATION_UI_CHANGED, f"challenge {result.kind.value}"
-                    )
+            return result.kind is ChallengeType.NONE
 
-        _check_challenge()
+        dump = automation.dump_ui()
+        if not _check_challenge(dump):
+            dump = automation.dump_ui()
+        cleared = False
 
         for position, step in enumerate(self.steps):
             LOG.info("workflow %s step %d: %s", self.app_id, position, step.describe())
+            if step.type == "type":
+                cleared = False
+            otp_step = step.type == "await_otp_via_telegram"
             if step.type == "wait":
                 self._sleep(step.seconds)
             elif step.type == "back":
@@ -317,11 +411,9 @@ class Workflow:
             elif step.type == "swipe":
                 adb.swipe(*_SWIPE_COORDS[step.direction], step.duration_ms)
             elif step.type in {"click", "type"}:
-                node = self._resolve(role_resolver, automation, step)
+                node = self._resolve(role_resolver, automation, step, dump=dump)
                 adb.tap(*node.center)
-                if step.type == "click":
-                    pass
-                else:
+                if step.type == "type":
                     value = self._value_for(step)
                     if hasattr(adb, "clear_focused"):
                         adb.clear_focused()
@@ -334,13 +426,13 @@ class Workflow:
                         adb.type_secret(value)
                     else:
                         adb.text(value)
-            elif step.type == "await_otp_via_telegram":
+            elif otp_step:
                 if otp_handler is None:
                     raise DropAlertError(
                         ErrorCode.CONFIGURATION_ERROR,
                         "await_otp_via_telegram step requires otp_handler",
                     )
-                outcome = otp_handler.run(automation.dump_ui())
+                outcome = otp_handler.run(dump)
                 state = getattr(outcome, "state", outcome)
                 state = getattr(state, "value", str(state))
                 if state not in {"done", "entered"}:
@@ -348,5 +440,23 @@ class Workflow:
                         ErrorCode.APPLICATION_UI_CHANGED, f"OTP challenge {state}"
                     )
 
-            # Proactive challenge check after every step
-            _check_challenge()
+            if otp_step:
+                # otp_handler.run(dump) already served as this step's challenge check.
+                if position + 1 < len(self.steps) or order is not None or self._input_roles():
+                    dump = automation.dump_ui()
+                continue
+
+            dump = automation.dump_ui()
+            if not _check_challenge(dump):
+                dump = automation.dump_ui()
+
+            if order is None and step.type == "click" and any(
+                word in step.role.casefold() for word in ("confirm", "send", "submit", "transfer")
+            ):
+                self._clear_input_fields(automation, role_resolver, dump)
+                cleared = True
+
+        if order is not None:
+            self._verify_order(order, dump)
+        if not cleared:
+            self._clear_input_fields(automation, role_resolver, dump)

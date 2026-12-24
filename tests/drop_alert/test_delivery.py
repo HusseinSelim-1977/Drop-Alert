@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -372,3 +374,205 @@ def test_error_table_has_required_codes():
     for code in required:
         assert message(code)
     assert ErrorCode.VGA_GPU_DETECTED == 1015
+
+
+@dataclass(frozen=True)
+class ConfirmedResult(DeliveryResult):
+    recipient_id: str = ""
+    amount: int = 0
+    app_id: str = ""
+    order_id: str = ""
+    confirmed: bool = True
+
+
+class CleaningAutomation(Automation):
+    def __init__(self, result: DeliveryResult, *, clear_error=None, confirm=True) -> None:
+        super().__init__(result)
+        self.clear_calls = 0
+        self.focused_calls = 0
+        self.clear_error = clear_error
+        self.confirm = confirm
+
+    def clear_input_fields(self) -> None:
+        self.clear_calls += 1
+        if self.clear_error is not None:
+            raise self.clear_error
+
+    def clear_focused(self) -> None:
+        self.focused_calls += 1
+
+    def verify_confirmation(self, order: Order) -> bool:
+        if isinstance(self.confirm, BaseException):
+            raise self.confirm
+        return bool(self.confirm)
+
+
+class ChallengeCleaningAutomation(CleaningAutomation):
+    def run(self, order: Order) -> DeliveryResult:
+        raise ChallengeRequired(
+            ChallengeRequest(
+                code=int(ErrorCode.OTP_REQUIRED),
+                kind=ChallengeKind.OTP,
+                prompt="verification code",
+                order_id=order.order_id,
+                application_id=order.application_id,
+            )
+        )
+
+
+def matching_result() -> ConfirmedResult:
+    return ConfirmedResult(
+        DeliveryStatus.DELIVERED,
+        recipient_id="buyer-7",
+        amount=25,
+        app_id="demo",
+        order_id="o-1",
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"recipient_id": "buyer-99"},
+        {"amount": 999},
+        {"app_id": "other-app"},
+        {"order_id": "o-other"},
+        {"confirmed": False},
+    ],
+)
+def test_confirmation_contradicting_order_data_never_delivers(tmp_path, overrides):
+    data = {
+        "recipient_id": "buyer-7",
+        "amount": 25,
+        "app_id": "demo",
+        "order_id": "o-1",
+        "confirmed": True,
+    }
+    data.update(overrides)
+    automation = CleaningAutomation(
+        ConfirmedResult(DeliveryStatus.DELIVERED, **data)
+    )
+    store, engine, _, _ = make_engine(tmp_path, automation)
+    order = confirmed_order()
+    store.enqueue_order(order)
+    result = asyncio.run(engine.deliver(order.order_id))
+    assert result is not None and result.status == DeliveryStatus.NEEDS_REVIEW
+    assert store.orders(order_id=order.order_id)[0]["status"] == "NEEDS_REVIEW"
+    assert store.claim_order(order.order_id) is False
+    assert automation.clear_calls == 0
+
+
+@pytest.mark.parametrize("confirm", [False, RuntimeError("confirmation unavailable")])
+def test_automation_confirmation_rejection_never_delivers(tmp_path, confirm):
+    automation = CleaningAutomation(matching_result(), confirm=confirm)
+    store, engine, _, _ = make_engine(tmp_path, automation)
+    order = confirmed_order()
+    store.enqueue_order(order)
+    result = asyncio.run(engine.deliver(order.order_id))
+    assert result is not None and result.status == DeliveryStatus.NEEDS_REVIEW
+    assert automation.clear_calls == 0
+
+
+def test_cleanup_called_after_every_confirmed_delivery(tmp_path):
+    automation = CleaningAutomation(matching_result())
+    store, engine, _, _ = make_engine(tmp_path, automation)
+    order = confirmed_order()
+    store.enqueue_order(order)
+    result = asyncio.run(engine.deliver(order.order_id))
+    assert result is not None and result.status == DeliveryStatus.DELIVERED
+    assert automation.clear_calls == 1
+
+    challenged = ChallengeCleaningAutomation(DeliveryResult.delivered())
+    store2, engine2, _, _ = make_engine(tmp_path / "challenge", challenged)
+    store2.enqueue_order(order)
+    assert asyncio.run(engine2.deliver(order.order_id)).status == DeliveryStatus.NEEDS_HUMAN
+    assert challenged.clear_calls == 0
+    challenge = store2.pending_challenges()[0]
+    resumed = asyncio.run(engine2.submit_challenge(challenge["id"], "445566", 999))
+    assert resumed.status == DeliveryStatus.DELIVERED
+    assert challenged.clear_calls == 1
+
+
+def test_delegates_to_automation_confirm_and_clear_hooks(tmp_path):
+    class ProfileLike(Automation):
+        def __init__(self, confirmed: bool) -> None:
+            super().__init__(DeliveryResult.delivered())
+            self.confirmed = confirmed
+            self.clear_calls = 0
+
+        def _confirm_result(self, result: DeliveryResult) -> DeliveryResult:
+            if not self.confirmed:
+                return DeliveryResult.needs_review(
+                    ErrorCode.DELIVERY_UNKNOWN, "result screen did not confirm the order"
+                )
+            return result
+
+        def _clear_transaction_fields(self) -> None:
+            self.clear_calls += 1
+
+    ok = ProfileLike(True)
+    store, engine, _, _ = make_engine(tmp_path, ok)
+    store.enqueue_order(confirmed_order())
+    result = asyncio.run(engine.deliver("o-1"))
+    assert result is not None and result.status == DeliveryStatus.DELIVERED
+    assert ok.clear_calls == 1
+
+    bad = ProfileLike(False)
+    store2, engine2, _, _ = make_engine(tmp_path / "bad", bad)
+    store2.enqueue_order(confirmed_order())
+    result2 = asyncio.run(engine2.deliver("o-1"))
+    assert result2 is not None and result2.status == DeliveryStatus.NEEDS_REVIEW
+    assert bad.clear_calls == 0
+
+
+def test_cleanup_focused_fallback_without_dedicated_hook(tmp_path):
+    class FocusedOnly(Automation):
+        def __init__(self) -> None:
+            super().__init__(DeliveryResult.delivered())
+            self.focused_calls = 0
+
+        def clear_focused(self) -> None:
+            self.focused_calls += 1
+
+    automation = FocusedOnly()
+    store, engine, _, _ = make_engine(tmp_path, automation)
+    store.enqueue_order(confirmed_order())
+    result = asyncio.run(engine.deliver("o-1"))
+    assert result is not None and result.status == DeliveryStatus.DELIVERED
+    assert automation.focused_calls == 1
+
+
+def test_cleanup_failure_does_not_corrupt_status(tmp_path, caplog):
+    secret = "OTP-445566"
+    automation = CleaningAutomation(
+        matching_result(), clear_error=RuntimeError(f"clearing failed for {secret}")
+    )
+    store, engine, _, notifier = make_engine(tmp_path, automation)
+    store.enqueue_order(confirmed_order())
+    with caplog.at_level(logging.DEBUG):
+        result = asyncio.run(engine.deliver("o-1"))
+    assert result is not None and result.status == DeliveryStatus.DELIVERED
+    assert store.orders(order_id="o-1")[0]["status"] == "DELIVERED"
+    assert automation.clear_calls == 1
+    assert any("Token delivery" in text for text in notifier.messages)
+    assert secret not in caplog.text
+
+
+def test_no_order_secret_or_otp_in_logs(tmp_path, caplog):
+    otp = "998877"
+    recipient = "buyer-7"
+    automation = ChallengeCleaningAutomation(
+        DeliveryResult.delivered(),
+        clear_error=RuntimeError(f"clear failed: {otp} {recipient}"),
+    )
+    store, engine, _, notifier = make_engine(tmp_path, automation)
+    store.enqueue_order(confirmed_order())
+    with caplog.at_level(logging.DEBUG):
+        assert asyncio.run(engine.deliver("o-1")).status == DeliveryStatus.NEEDS_HUMAN
+        challenge = store.pending_challenges()[0]
+        done = asyncio.run(engine.submit_challenge(challenge["id"], otp, 999))
+    assert done.status == DeliveryStatus.DELIVERED
+    assert automation.clear_calls == 1
+    combined = caplog.text + "\n".join(notifier.messages) + str(store.audit_entries())
+    assert otp not in combined
+    assert recipient not in caplog.text

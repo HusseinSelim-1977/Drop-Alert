@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import time
 from typing import Any, Callable
@@ -33,6 +34,60 @@ from .redroid.manager import DisplayForbidden
 from .store import Store
 
 LOG = logging.getLogger(__name__)
+
+_CONFIRM_HOOKS = ("_confirm_result", "verify_confirmation", "confirm_order", "confirm_delivery")
+_CLEAR_HOOKS = (
+    "_clear_transaction_fields",
+    "clear_input_fields",
+    "clear_after_delivery",
+    "clear_inputs",
+)
+
+
+def _find_hook(obj: Any, names: tuple[str, ...]) -> Any:
+    for name in names:
+        hook = getattr(obj, name, None)
+        if callable(hook):
+            return hook
+    return None
+
+
+def _call_hook(hook: Any, *args: Any) -> Any:
+    try:
+        params = inspect.signature(hook).parameters.values()
+        arity = sum(
+            1 for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        )
+    except (TypeError, ValueError):
+        arity = 1
+    return hook(*args[:arity])
+
+
+def _order_identity(order: Order, app: AppSpec) -> tuple[str, int, str]:
+    recipient = getattr(order, "recipient_id", None) or order.buyer_user_id
+    amount = getattr(order, "amount", None)
+    if amount is None:
+        amount = order.token_amount
+    app_id = getattr(order, "app_id", None) or app.app_id
+    return str(recipient), int(amount), str(app_id)
+
+
+def _result_matches_order(result: DeliveryResult, order: Order, app: AppSpec) -> bool:
+    if getattr(result, "confirmed", True) is False:
+        return False
+    recipient, amount, app_id = _order_identity(order, app)
+    expected = (
+        (("recipient_id", "confirmed_recipient_id", "confirmed_recipient", "buyer_user_id"), recipient),
+        (("amount", "confirmed_amount", "token_amount"), str(amount)),
+        (("app_id", "application_id", "confirmed_app_id"), app_id),
+        (("order_id", "confirmed_order_id"), order.order_id),
+    )
+    for names, value in expected:
+        for name in names:
+            found = getattr(result, name, None)
+            if found is not None and str(found) != value:
+                return False
+    return True
 
 
 class DeliveryEngine:
@@ -95,6 +150,58 @@ class DeliveryEngine:
 
         with contextlib.suppress(Exception):
             automation.journal = journal  # type: ignore[attr-defined]
+
+    def _confirmation_matches(
+        self, automation: Automation, order: Order, app: AppSpec, result: DeliveryResult
+    ) -> bool:
+        hook = _find_hook(automation, _CONFIRM_HOOKS)
+        if hook is not None:
+            try:
+                if getattr(hook, "__name__", "") == "_confirm_result":
+                    outcome = hook(result)
+                else:
+                    outcome = _call_hook(hook, order, result, app)
+            except Exception:  # noqa: BLE001 - doubt after success means review
+                LOG.warning("delivery confirmation check failed for %s", app.app_id)
+                return False
+            if isinstance(outcome, DeliveryResult):
+                return (
+                    outcome.status == DeliveryStatus.DELIVERED
+                    and _result_matches_order(outcome, order, app)
+                    and _result_matches_order(result, order, app)
+                )
+            if not bool(outcome):
+                return False
+        return _result_matches_order(result, order, app)
+
+    def _clear_inputs(self, automation: Automation, app: AppSpec) -> None:
+        # ponytail: dedicated automation hook clears all input fields in one pass;
+        # fallback is a single no-dump focused-field clear to keep latency low.
+        try:
+            hook = _find_hook(automation, _CLEAR_HOOKS)
+            if hook is not None:
+                _call_hook(hook)
+                return
+            clear_field = getattr(automation, "clear_field", None)
+            if callable(clear_field):
+                for selector in getattr(automation, "clear_selectors", ()) or ():
+                    with contextlib.suppress(Exception):
+                        clear_field(selector)
+            clear_focused = getattr(automation, "clear_focused", None)
+            if callable(clear_focused):
+                clear_focused()
+        except Exception:  # noqa: BLE001 - cleanup never flips a confirmed delivery
+            LOG.warning("post-delivery input cleanup failed for %s", app.app_id)
+
+    def _settle(
+        self, automation: Automation, order: Order, app: AppSpec, result: DeliveryResult
+    ) -> DeliveryResult:
+        if not self._confirmation_matches(automation, order, app, result):
+            return DeliveryResult.needs_review(
+                ErrorCode.DELIVERY_UNKNOWN, "delivery confirmation did not match the order"
+            )
+        self._clear_inputs(automation, app)
+        return result
 
     async def deliver(self, order_id: str) -> DeliveryResult | None:
         row = self.store.get_order(order_id)
@@ -230,6 +337,8 @@ class DeliveryEngine:
             raise
         else:
             self._active.pop(order.order_id, None)
+            if result.status == DeliveryStatus.DELIVERED:
+                result = await asyncio.to_thread(self._settle, automation, order, app, result)
         if result.status == DeliveryStatus.UNKNOWN:
             await self._safe_reset(app)
             return DeliveryResult.needs_review(
@@ -343,6 +452,8 @@ class DeliveryEngine:
                 )
             elif result.status == DeliveryStatus.FAILED:
                 await self._safe_reset(app)
+            elif result.status == DeliveryStatus.DELIVERED:
+                result = await asyncio.to_thread(self._settle, automation, order, app, result)
             self._terminal(order, app.app_id, result)
             self.store.finish_order(order.order_id, result)
             self._active.pop(order.order_id, None)
