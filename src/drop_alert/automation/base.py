@@ -683,8 +683,27 @@ class ProfileAutomation:
             return False
         if not recipient or not amount:
             return False
-        texts = [node.text for node in dump.nodes if node.text]
-        texts.extend(node.description for node in dump.nodes if node.description)
+        # Transaction inputs retain the typed recipient/amount; they are not
+        # proof of a completed transfer when the success message itself omits them.
+        field_selectors = self._transaction_field_selectors()
+        field_ids = {
+            str(selector["resource_id"])
+            for selector in field_selectors
+            if isinstance(selector, Mapping) and "resource_id" in selector
+        }
+        field_suffixes = tuple(
+            str(selector["resource_id_suffix"])
+            for selector in field_selectors
+            if isinstance(selector, Mapping) and "resource_id_suffix" in selector
+        )
+        proof_nodes = [
+            node
+            for node in dump.nodes
+            if node.resource_id not in field_ids
+            and not (field_suffixes and node.resource_id.endswith(field_suffixes))
+        ]
+        texts = [node.text for node in proof_nodes if node.text]
+        texts.extend(node.description for node in proof_nodes if node.description)
         recipient_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(recipient)}(?![A-Za-z0-9_])")
         amount_re = re.compile(rf"(?<!\d){re.escape(amount)}(?!\d)")
         return any(recipient_re.search(text) for text in texts) and any(
@@ -740,6 +759,7 @@ class ProfileAutomation:
         last_text = ""
         while True:
             if self._cancelled:
+                self._clear_transaction_fields()
                 return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, "delivery cancelled before result")
             dump = self._dump()
             last_text = dump.text()
@@ -765,6 +785,7 @@ class ProfileAutomation:
             if self._clock() >= deadline:
                 break
             self._sleep(0.2)
+        self._clear_transaction_fields(dump)
         if last_text:
             return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, redact_text(last_text))
         return DeliveryResult.unknown(ErrorCode.DELIVERY_UNKNOWN, "no result screen appeared")

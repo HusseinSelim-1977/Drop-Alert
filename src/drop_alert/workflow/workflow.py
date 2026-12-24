@@ -300,11 +300,21 @@ class Workflow:
             app_id = get("application_id", "")
         return str(recipient or "").strip(), amount, str(app_id or "").strip()
 
+    @staticmethod
+    def _order_confirmed(order: Any) -> bool:
+        get = order.get if isinstance(order, Mapping) else lambda key, default=None: getattr(
+            order, key, default
+        )
+        confirmed = get("confirmed", None)
+        return confirmed is None or bool(confirmed)
+
     def _verify_order(self, order: Any, dump: Any) -> None:
-        """Fail safe unless the confirmation screen shows the order's recipient and amount."""
+        """Fail safe unless a confirmed order's recipient and amount are on the final screen."""
+        if not self._order_confirmed(order):
+            raise DropAlertError(ErrorCode.DELIVERY_UNKNOWN, "order is not confirmed")
         recipient, amount, app_id = self._order_fields(order)
-        if app_id and app_id != self.app_id:
-            raise DropAlertError(ErrorCode.ORDER_INVALID, "order application does not match workflow")
+        if app_id != self.app_id:
+            raise DropAlertError(ErrorCode.DELIVERY_UNKNOWN, "order application does not match workflow")
         if isinstance(amount, bool):
             raise DropAlertError(ErrorCode.ORDER_INVALID, "order amount is invalid")
         try:
@@ -313,9 +323,10 @@ class Workflow:
             raise DropAlertError(ErrorCode.ORDER_INVALID, "order amount is invalid") from exc
         if not recipient or expected_amount <= 0:
             raise DropAlertError(ErrorCode.ORDER_INVALID, "order recipient and amount are required")
+        nodes = getattr(dump, "nodes", None) or ()
         texts = [
             value.strip()
-            for node in dump.nodes
+            for node in nodes
             for value in (node.text, node.description)
             if value and value.strip()
         ]
@@ -457,6 +468,11 @@ class Workflow:
                 cleared = True
 
         if order is not None:
-            self._verify_order(order, dump)
+            try:
+                self._verify_order(order, dump)
+            finally:
+                with contextlib.suppress(Exception):
+                    self._clear_input_fields(automation, role_resolver, dump)
+                cleared = True
         if not cleared:
             self._clear_input_fields(automation, role_resolver, dump)

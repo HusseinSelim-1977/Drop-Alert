@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from drop_alert.automation.base import Node, UIDump
-from drop_alert.errors import ErrorCode
+from drop_alert.errors import DropAlertError, ErrorCode
 from drop_alert.secrets import SecretBox
 from drop_alert.store import Store
 from drop_alert.workflow import Step, Workflow, WorkflowValidationError
@@ -408,16 +408,120 @@ def test_order_mismatch_fails_safe(order):
             Step(type="click", role="send_button"),
         ],
     )
+    recipient = node("recipient_field")
+    amount = node("amount_field")
     send = node("send_button", (0, 60, 10, 70))
     automation = FakeAutomation(
-        [
-            node("recipient_field"),
-            node("amount_field"),
-            send,
-            Node(text="Recipient buyer-123 Amount 10"),
-        ]
+        [recipient, amount, send, Node(text="Recipient buyer-123 Amount 10")]
     )
-    with pytest.raises(Exception) as exc_info:
+    with pytest.raises(DropAlertError) as exc_info:
         workflow.run(automation, resolver, order=order)
     assert exc_info.value.code in {ErrorCode.ORDER_INVALID, ErrorCode.DELIVERY_UNKNOWN}
-    assert automation.adb.actions[-1] == ("tap", *send.center)
+    for field in (recipient, amount):
+        assert automation.adb.actions.count(("tap", *field.center)) >= 2
+    assert automation.adb.actions[-1] == ("clear",)
+
+
+def _order_fixture(screen: list[Node], order=None):
+    from drop_alert.models import Order
+
+    if order is None:
+        order = Order(
+            order_id="o1",
+            application_id="demo",
+            buyer_user_id="buyer-123",
+            token_amount=10,
+            confirmed=True,
+        )
+    workflow = Workflow(
+        "demo",
+        "pkg",
+        [
+            Step(type="type", role="recipient_field", value="buyer-123"),
+            Step(type="type", role="amount_field", value="10"),
+            Step(type="type", role="note_field", value="gift"),
+            Step(type="click", role="send_button"),
+        ],
+    )
+    fields = (
+        node("recipient_field", (0, 0, 10, 10)),
+        node("amount_field", (0, 20, 10, 30)),
+        node("note_field", (0, 40, 10, 50)),
+    )
+    send = node("send_button", (0, 60, 10, 70))
+    automation = FakeAutomation([*fields, send, *screen])
+    return workflow, automation, fields, order
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [[Node(text="Amount 10")], [Node(text="Recipient buyer-123")]],
+    ids=["missing-recipient", "missing-amount"],
+)
+def test_order_final_screen_missing_fields_fails_safe_and_clears(screen, caplog):
+    workflow, automation, fields, order = _order_fixture(screen)
+    with caplog.at_level(logging.INFO, logger="drop_alert.workflow.workflow"), pytest.raises(
+        DropAlertError
+    ) as exc_info:
+        workflow.run(automation, resolver, order=order)
+    assert exc_info.value.code == ErrorCode.DELIVERY_UNKNOWN
+    assert all(automation.adb.actions.count(("tap", *field.center)) >= 2 for field in fields)
+    assert automation.adb.actions[-1] == ("clear",)
+    assert "buyer-123" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        {"recipient_id": "buyer-123", "amount": 10, "app_id": "demo", "confirmed": False},
+        {"recipient_id": "buyer-123", "amount": 10, "app_id": "demo", "confirmed": 0},
+        SimpleNamespace(recipient_id="buyer-123", amount=10, app_id="demo", confirmed=False),
+    ],
+    ids=["dict-false", "dict-zero", "object-false"],
+)
+def test_unconfirmed_order_fails_safe_and_clears(order):
+    workflow, automation, fields, _ = _order_fixture(
+        [Node(text="Recipient buyer-123 Amount 10")], order
+    )
+    with pytest.raises(DropAlertError) as exc_info:
+        workflow.run(automation, resolver, order=order)
+    assert exc_info.value.code == ErrorCode.DELIVERY_UNKNOWN
+    assert all(automation.adb.actions.count(("tap", *field.center)) >= 2 for field in fields)
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        {"recipient_id": "buyer-123", "amount": 10, "confirmed": True},
+        {"recipient_id": "buyer-123", "amount": 10, "app_id": "other", "confirmed": True},
+    ],
+    ids=["missing-app-id", "wrong-app-id"],
+)
+def test_order_app_identity_required(order):
+    workflow, automation, fields, _ = _order_fixture(
+        [Node(text="Recipient buyer-123 Amount 10")], order
+    )
+    with pytest.raises(DropAlertError) as exc_info:
+        workflow.run(automation, resolver, order=order)
+    assert exc_info.value.code == ErrorCode.DELIVERY_UNKNOWN
+    assert all(automation.adb.actions.count(("tap", *field.center)) >= 2 for field in fields)
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        {"recipient_id": "buyer-123", "amount": 10, "app_id": "demo", "confirmed": True},
+        SimpleNamespace(recipient_id="buyer-123", amount=10, app_id="demo", confirmed=True),
+        None,
+    ],
+    ids=["dict", "object", "real-order"],
+)
+def test_order_exact_match_succeeds_and_clears(order, caplog):
+    workflow, automation, fields, order = _order_fixture(
+        [Node(text="Recipient buyer-123 Amount 10")], order
+    )
+    with caplog.at_level(logging.INFO, logger="drop_alert.workflow.workflow"):
+        workflow.run(automation, resolver, order=order)
+    assert all(automation.adb.actions.count(("tap", *field.center)) >= 2 for field in fields)
+    assert automation.adb.actions[-1] == ("clear",)
+    assert "buyer-123" not in caplog.text

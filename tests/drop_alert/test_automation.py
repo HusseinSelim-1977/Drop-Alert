@@ -214,6 +214,72 @@ def test_transaction_fields_cleared_without_extra_dumps():
     assert adb.clears == 4  # 2 typed + 2 cleared
 
 
+def screen_with_inputs(*content, recipient="", amount=""):
+    return xml(
+        *content,
+        node(recipient, "com.example.tokens:id/recipient"),
+        node(amount, "com.example.tokens:id/amount"),
+    )
+
+
+@pytest.mark.parametrize(
+    "result_screen,expected_status",
+    [
+        # Generic success with retained typed inputs is not proof of the transfer.
+        (
+            screen_with_inputs(node("Payment completed", ""), recipient="buyer", amount="12"),
+            DeliveryStatus.NEEDS_REVIEW,
+        ),
+        (screen_with_inputs(node("Success", "")), DeliveryStatus.NEEDS_REVIEW),
+        (
+            screen_with_inputs(node("Sent", ""), node("buyer 12", ":id/history_row")),
+            DeliveryStatus.DELIVERED,
+        ),
+        (
+            screen_with_inputs(node("Sent", ""), node("buyer 99", ":id/history_row")),
+            DeliveryStatus.NEEDS_REVIEW,
+        ),
+        (
+            screen_with_inputs(node("Sent", ""), node("other 12", ":id/history_row")),
+            DeliveryStatus.NEEDS_REVIEW,
+        ),
+    ],
+)
+def test_success_screen_identity_and_input_clearing(result_screen, expected_status):
+    dumps = [
+        xml(node("Recipient", "com.example.tokens:id/recipient")),
+        xml(node("Amount", "com.example.tokens:id/amount")),
+        xml(node("Review", "com.example.tokens:id/review")),
+        xml(node("Confirm", "com.example.tokens:id/confirm")),
+        result_screen,
+    ]
+    result, adb, clock = run_legacy(dumps, success_texts=["Success", "Sent", "Payment completed"])
+    assert result.status == expected_status
+    assert adb.dump_calls == 5
+    assert clock.now == 0.0  # no blind sleeps
+    assert len(adb.taps) == 6  # 2 typed + review + confirm + 2 clears
+    assert adb.clears == 4
+
+
+def test_timeout_result_clears_inputs_without_extra_dumps():
+    dumps = [
+        xml(node("Recipient", "com.example.tokens:id/recipient")),
+        xml(node("Amount", "com.example.tokens:id/amount")),
+        xml(node("Review", "com.example.tokens:id/review")),
+        xml(node("Confirm", "com.example.tokens:id/confirm")),
+        xml(
+            node("Loading", ""),
+            node("", "com.example.tokens:id/recipient"),
+            node("", "com.example.tokens:id/amount"),
+        ),
+    ]
+    result, adb, clock = run_legacy(dumps, result_timeout_seconds=0.1)
+    assert result.status == DeliveryStatus.UNKNOWN
+    assert adb.dump_calls == 6
+    assert adb.clears == 4
+    assert clock.now == 0.2
+
+
 def test_clear_focused_uses_single_shell_call():
     calls = []
     adb = ADB("serial", runner=lambda argv, timeout: (calls.append(argv) or (0, "", "")))

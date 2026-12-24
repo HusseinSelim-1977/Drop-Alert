@@ -145,6 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     wf_run = wf_sub.add_parser("run", help="install, open, and run a saved workflow")
     wf_run.add_argument("--app", required=True)
+    wf_run.add_argument("--order", required=True, help="confirmed order ID")
     wf_run.add_argument("--path", help="workflow JSON path")
     wf_run.add_argument(
         "--screenshot-dir", help="challenge evidence dir (default: <data_dir>/challenges/<app>)"
@@ -748,6 +749,7 @@ def command_workflow_run(args: argparse.Namespace) -> int:
     from .automation.base import ADB, AutomationRegistry
     from .automation.install import AppInstaller
     from .automation.role import RoleClassifier, RoleCorrections, resolve_role
+    from .models import Order
     from .redroid.manager import RedroidManager
 
     settings = _settings(args)
@@ -760,6 +762,18 @@ def command_workflow_run(args: argparse.Namespace) -> int:
             return 2
         if workflow.package != app.package or workflow.app_id != app.app_id:
             print("Workflow app_id/package does not match the configured application", file=sys.stderr)
+            return 2
+        row = store.get_order(args.order)
+        if row is None:
+            print(f"Order not found: {args.order}", file=sys.stderr)
+            return 2
+        try:
+            order = Order.from_mapping(row)
+        except ValueError as exc:
+            print(f"Invalid order: {exc}", file=sys.stderr)
+            return 2
+        if order.application_id != app.app_id:
+            print(f"Order {args.order} does not match the configured application", file=sys.stderr)
             return 2
         package_dir = Path(__file__).resolve().parent
         registry = AutomationRegistry(
@@ -832,7 +846,7 @@ def command_workflow_run(args: argparse.Namespace) -> int:
                 )
                 bridge.attach(otp_handler)
                 bridge.start()
-            workflow.run(automation, resolver, otp_handler)
+            workflow.run(automation, resolver, otp_handler, order=order)
             print("workflow: completed")
             return 0
         finally:

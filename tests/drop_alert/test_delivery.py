@@ -525,6 +525,89 @@ def test_delegates_to_automation_confirm_and_clear_hooks(tmp_path):
     assert bad.clear_calls == 0
 
 
+class ScreenAutomation(CleaningAutomation):
+    """Profile-like automation: delivery is confirmed only from the result screen."""
+
+    def __init__(self, screen: str) -> None:
+        super().__init__(DeliveryResult.delivered(), confirm=False)
+        self.screen = screen
+
+    def _confirm_result(self, result: DeliveryResult) -> DeliveryResult:
+        if result.status != DeliveryStatus.DELIVERED:
+            self.clear_input_fields()
+            return result
+        if "buyer-7" not in self.screen or "25" not in self.screen:
+            self.clear_input_fields()
+            return DeliveryResult.needs_review(
+                ErrorCode.DELIVERY_UNKNOWN,
+                "the result screen did not confirm the order's recipient and amount",
+            )
+        self.clear_input_fields()
+        return result
+
+    def _clear_transaction_fields(self) -> None:
+        self.clear_input_fields()
+
+
+class ScreenChallengeAutomation(ScreenAutomation):
+    def run(self, order: Order) -> DeliveryResult:
+        raise ChallengeRequired(
+            ChallengeRequest(
+                code=int(ErrorCode.OTP_REQUIRED),
+                kind=ChallengeKind.OTP,
+                prompt="verification code",
+                order_id=order.order_id,
+                application_id=order.application_id,
+            )
+        )
+
+    def submit_challenge(self, answer: str) -> DeliveryResult:
+        return self._confirm_result(DeliveryResult.delivered())
+
+
+@pytest.mark.parametrize(
+    "screen,expected",
+    [
+        ("Payment completed", DeliveryStatus.NEEDS_REVIEW),
+        ("Sent to buyer-7", DeliveryStatus.NEEDS_REVIEW),
+        ("Sent 25", DeliveryStatus.NEEDS_REVIEW),
+        ("Sent 25 to buyer-7", DeliveryStatus.DELIVERED),
+        ("Sent 25 to buyer-99", DeliveryStatus.NEEDS_REVIEW),
+        ("Sent 99 to buyer-7", DeliveryStatus.NEEDS_REVIEW),
+    ],
+)
+def test_generic_success_screen_never_delivers_and_clears_inputs(tmp_path, screen, expected):
+    automation = ScreenAutomation(screen)
+    store, engine, _, _ = make_engine(tmp_path, automation)
+    order = confirmed_order()
+    store.enqueue_order(order)
+    result = asyncio.run(engine.deliver(order.order_id))
+    assert result is not None and result.status == expected
+    assert store.orders(order_id=order.order_id)[0]["status"] == expected.value
+    assert automation.clear_calls >= 1
+
+
+@pytest.mark.parametrize(
+    "screen,expected",
+    [
+        ("Success", DeliveryStatus.NEEDS_REVIEW),
+        ("Sent 25 to buyer-7", DeliveryStatus.DELIVERED),
+        ("Sent 25 to buyer-99", DeliveryStatus.NEEDS_REVIEW),
+    ],
+)
+def test_challenge_generic_success_screen_never_delivers_and_clears_inputs(tmp_path, screen, expected):
+    automation = ScreenChallengeAutomation(screen)
+    store, engine, _, _ = make_engine(tmp_path, automation)
+    order = confirmed_order()
+    store.enqueue_order(order)
+    assert asyncio.run(engine.deliver(order.order_id)).status == DeliveryStatus.NEEDS_HUMAN
+    challenge = store.pending_challenges()[0]
+    resumed = asyncio.run(engine.submit_challenge(challenge["id"], "445566", 999))
+    assert resumed.status == expected
+    assert store.orders(order_id=order.order_id)[0]["status"] == expected.value
+    assert automation.clear_calls >= 1
+
+
 def test_cleanup_focused_fallback_without_dedicated_hook(tmp_path):
     class FocusedOnly(Automation):
         def __init__(self) -> None:
